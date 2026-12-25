@@ -1,0 +1,473 @@
+//! A folder of pieces: do they fit, and what is still missing?
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Component, Path};
+
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+
+use crate::piece::{Basis, EXTENSION, Intent, Need, Piece, Rel};
+
+#[derive(Debug, Default)]
+pub struct Puzzle {
+    pub pieces: BTreeMap<String, Piece>,
+    /// Mistakes, as (piece name, what is wrong).
+    pub problems: Vec<(String, String)>,
+    /// How many quotes were found in their files.
+    pub quotes: usize,
+}
+
+/// Something that keeps the puzzle from being finished. `Display` says who can do what about it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Gap<'a> {
+    Hole { piece: &'a Piece, need: &'a Need, shape: Option<&'a Piece> },
+    Conflict { piece: &'a Piece, target: &'a Piece },
+    Stale { piece: &'a Piece, on: &'a str, newest: &'a str },
+    Unreviewed { piece: &'a Piece },
+    NoResult,
+}
+
+impl fmt::Display for Gap<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Gap::Hole { piece, need, shape } => {
+                let who = shape.map(|s| s.by.as_str()).or(need.from.as_deref()).unwrap_or("anyone");
+                write!(f, "{who} must answer {}.{}", piece.name, need.name)?;
+                if let Some(shape) = shape {
+                    write!(f, " with a {}", shape.name)?;
+                }
+                write!(f, ": {}", need.ask)
+            }
+            Gap::Conflict { piece, target } => write!(
+                f,
+                "{} contradicts {}: {} replaces a piece, or someone writes a decision based on both",
+                piece.name,
+                target.name,
+                if piece.by == target.by {
+                    piece.by.clone()
+                } else {
+                    format!("{} or {}", target.by, piece.by)
+                },
+            ),
+            Gap::Stale { piece, on, newest } => write!(
+                f,
+                "{} must update {}: it is based on {on}, which {newest} replaced",
+                piece.by, piece.name
+            ),
+            Gap::Unreviewed { piece } => {
+                write!(f, "anyone but {} must review {}: agree, object or build on it", piece.by, piece.name)
+            }
+            Gap::NoResult => write!(f, "the lead must write a result"),
+        }
+    }
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Puzzle {
+    /// Reads every piece in `dir`. Quoted files are looked up from `root`. Without it, they are
+    /// looked up from the current folder and then from the folder that `dir` is in.
+    pub fn load(dir: &Path, root: Option<&Path>) -> Result<Self> {
+        let mut files = BTreeMap::new();
+        for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
+            let path = entry?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if let Some(name) = name.strip_suffix(EXTENSION) {
+                let text =
+                    fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+                files.insert(name.to_string(), text);
+            }
+        }
+        let beside = dir.join("..");
+        let roots = root.map_or_else(|| vec![Path::new("."), &beside], |r| vec![r]);
+        // Files inside the root only, so a piece cannot probe the rest of the disk.
+        Ok(Self::from_files(files, |file| {
+            let inside =
+                Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+            inside
+                .then(|| roots.iter().find_map(|r| fs::read(r.join(file)).ok()))
+                .flatten()
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        }))
+    }
+
+    pub fn from_files(files: BTreeMap<String, String>, read: impl Fn(&str) -> Option<String>) -> Self {
+        let mut puzzle = Puzzle::default();
+        for (name, text) in files {
+            match Piece::parse(&name, &text) {
+                Ok(piece) => drop(puzzle.pieces.insert(name, piece)),
+                Err(list) => puzzle.problems.extend(list.into_iter().map(|p| (name.clone(), p))),
+            }
+        }
+        let mut found = Vec::new();
+        for piece in puzzle.pieces.values() {
+            let mut list = puzzle.check_links(piece);
+            list.extend(puzzle.check_body(piece));
+            list.extend(check_quotes(piece, &read));
+            found.extend(list.into_iter().map(|p| (piece.name.clone(), p)));
+        }
+        if let Some(name) = puzzle.find_loop() {
+            found.push((name, "its links lead back to itself".into()));
+        }
+        puzzle.problems.extend(found);
+        let quoted = puzzle.pieces.values().flat_map(|p| &p.basis);
+        let wrong = |t: &str| t.contains("' does not contain: ") || t.starts_with("cannot read '");
+        puzzle.quotes = quoted.filter(|b| matches!(b, Basis::Quote { .. })).count()
+            - puzzle.problems.iter().filter(|(_, t)| wrong(t)).count();
+        puzzle
+    }
+
+    fn broken(&self, name: &str) -> bool {
+        !self.pieces.contains_key(name) && self.problems.iter().any(|(n, _)| n == name)
+    }
+
+    fn check_links(&self, piece: &Piece) -> Vec<String> {
+        let mut out = Vec::new();
+        for l in &piece.links {
+            let Some(target) = self.pieces.get(&l.to) else {
+                if !self.broken(&l.to) {
+                    out.push(format!("links to '{}', which does not exist", l.to));
+                }
+                continue;
+            };
+            match l.rel {
+                Rel::Answers => match target.need(l.need.as_deref()) {
+                    None => {
+                        let names: Vec<_> =
+                            target.needs.iter().map(|n| format!("{}.{}", l.to, n.name)).collect();
+                        out.push(format!("say which need of '{}' it answers: {}", l.to, names.join(", ")));
+                    }
+                    Some(n) => {
+                        let want = self.need_shape(n).map(|s| s.name.as_str());
+                        let have = piece.shape.as_deref().map(|s| self.newest(s));
+                        if let Some(want) = want.filter(|_| want != have) {
+                            out.push(format!(
+                                "does not fit {}.{}, which takes the shape {want}",
+                                l.to, n.name
+                            ));
+                        }
+                    }
+                },
+                Rel::Replaces if target.by != piece.by => {
+                    out.push(format!(
+                        "only {} can replace '{}'. Write an objection instead",
+                        target.by, l.to
+                    ));
+                }
+                Rel::Agrees if target.by == piece.by => {
+                    out.push(format!("'{}' is your own piece: someone else must review it", l.to));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn shape_problem(&self, name: &str) -> Option<String> {
+        match self.pieces.get(name) {
+            Some(p) if p.intent == Intent::Shape => None,
+            None if self.broken(name) => None,
+            _ => Some(format!("there is no shape named '{name}'")),
+        }
+    }
+
+    fn check_body(&self, piece: &Piece) -> Vec<String> {
+        let Some(shape) = &piece.shape else {
+            return vec![];
+        };
+        if let Some(problem) = self.shape_problem(shape) {
+            return vec![problem];
+        }
+        let shape = self.pieces.get(self.newest(shape));
+        shape.and_then(|s| piece.typed_body(Some(s)).err()).unwrap_or_default()
+    }
+
+    fn need_shape(&self, need: &Need) -> Option<&Piece> {
+        let shape = self.pieces.get(self.newest(need.from.as_deref()?));
+        shape.filter(|p| p.intent == Intent::Shape)
+    }
+
+    fn replacement(&self, name: &str) -> Option<&str> {
+        let by = |p: &&Piece| p.targets(Rel::Replaces).any(|t| t == name);
+        self.pieces.values().find(by).map(|p| p.name.as_str())
+    }
+
+    /// Follows replacements to the piece that stands now.
+    pub fn newest<'a>(&'a self, name: &'a str) -> &'a str {
+        let mut now = name;
+        // The bound ends the walk if replacements form a loop, which `find_loop` reports.
+        for _ in 0..self.pieces.len() {
+            match self.replacement(now) {
+                Some(next) => now = next,
+                None => break,
+            }
+        }
+        now
+    }
+
+    /// Pieces that nothing has replaced.
+    pub fn live(&self) -> impl Iterator<Item = &Piece> {
+        self.pieces.values().filter(|p| self.replacement(&p.name).is_none())
+    }
+
+    /// What is still missing. With `review`, also the claims that no other agent has looked at.
+    pub fn gaps(&self, review: bool) -> Vec<Gap<'_>> {
+        let mut out = Vec::new();
+        for piece in self.live() {
+            for need in &piece.needs {
+                let filled = self.live().any(|p| {
+                    p.links.iter().any(|l| {
+                        l.rel == Rel::Answers
+                            && self.newest(&l.to) == piece.name
+                            && piece.need(l.need.as_deref()) == Some(need)
+                    })
+                });
+                if !filled {
+                    out.push(Gap::Hole { piece, need, shape: self.need_shape(need) });
+                }
+            }
+        }
+        for piece in self.live() {
+            for name in piece.targets(Rel::Contradicts) {
+                let Some(target) = self.pieces.get(name).filter(|t| self.replacement(&t.name).is_none())
+                else {
+                    continue;
+                };
+                let settled = self.live().any(|d| {
+                    d.intent == Intent::Decision
+                        && d.targets(Rel::BasedOn).any(|t| t == piece.name)
+                        && d.targets(Rel::BasedOn).any(|t| t == name)
+                });
+                if !settled {
+                    out.push(Gap::Conflict { piece, target });
+                }
+            }
+        }
+        for piece in self.live() {
+            for on in piece.targets(Rel::BasedOn).filter(|n| self.replacement(n).is_some()) {
+                out.push(Gap::Stale { piece, on, newest: self.newest(on) });
+            }
+        }
+        if review {
+            for piece in self.live() {
+                let matters = matches!(
+                    piece.intent,
+                    Intent::Shape | Intent::Finding | Intent::Decision | Intent::Result
+                );
+                let seen = self.live().filter(|p| p.by != piece.by).any(|p| {
+                    [Rel::Agrees, Rel::BasedOn, Rel::Contradicts]
+                        .into_iter()
+                        .any(|rel| p.targets(rel).any(|t| t == piece.name))
+                });
+                if matters && !seen {
+                    out.push(Gap::Unreviewed { piece });
+                }
+            }
+        }
+        if !self.live().any(|p| p.intent == Intent::Result) {
+            out.push(Gap::NoResult);
+        }
+        out
+    }
+
+    /// Sets aside every piece whose targets are all set aside. What remains is in or behind a loop.
+    fn find_loop(&self) -> Option<String> {
+        let mut left: BTreeSet<&str> = self.pieces.keys().map(String::as_str).collect();
+        loop {
+            let before = left.len();
+            for p in self.pieces.values() {
+                let shape = p.shape.as_deref().map(|s| self.newest(s));
+                if !p.links.iter().map(|l| l.to.as_str()).chain(shape).any(|t| left.contains(t)) {
+                    left.remove(p.name.as_str());
+                }
+            }
+            if left.len() == before {
+                return left.first().map(ToString::to_string);
+            }
+        }
+    }
+
+    /// The pieces as JSON for other programs.
+    pub fn export(&self) -> Result<Value, String> {
+        let mut out = Vec::new();
+        for p in self.pieces.values() {
+            let shape = p.shape.as_deref().and_then(|s| self.pieces.get(self.newest(s)));
+            let links: Vec<_> = p
+                .links
+                .iter()
+                .map(|l| {
+                    let mut v = json!({"rel": l.rel, "to": l.to});
+                    let need = self.pieces.get(&l.to).and_then(|t| t.need(l.need.as_deref()));
+                    if let (Rel::Answers, Some(n)) = (l.rel, need) {
+                        v["need"] = json!(n.name);
+                    }
+                    v
+                })
+                .collect();
+            let basis: Vec<_> = p
+                .basis
+                .iter()
+                .map(|b| match b {
+                    Basis::Quote { tool, file, quote } => {
+                        json!({"kind": if *tool { "tool" } else { "source" }, "file": file, "quote": quote})
+                    }
+                    Basis::Inference(text) => json!({"kind": "inference", "text": text}),
+                    Basis::Assumption(text) => json!({"kind": "assumption", "text": text}),
+                })
+                .collect();
+            let needs: Vec<_> =
+                p.needs.iter().map(|n| json!({"name": n.name, "from": n.from, "ask": n.ask})).collect();
+            let mut v = json!({
+                "name": p.name, "by": p.by, "intent": p.intent, "confidence": p.confidence,
+                "shape": shape.map(|s| &s.name),
+                "text": p.text, "body": p.typed_body(shape).map_err(|e| e.join("; "))?,
+                "basis": basis, "links": links, "needs": needs,
+            });
+            if p.intent == Intent::Shape {
+                v["body_schema"] = p.body_schema();
+            }
+            out.push(v);
+        }
+        Ok(json!({"datapuzz": "0.1", "pieces": out}))
+    }
+}
+
+/// Whether `text` has the quote. `"a" and "b"` in one item are two quotes.
+fn has_quote(text: &str, quote: &str) -> bool {
+    let text = squash(text);
+    let has = |q: &str| !q.trim().is_empty() && text.contains(&squash(q));
+    has(quote) || (quote.contains('"') && quote.split('"').step_by(2).all(has))
+}
+
+fn check_quotes(piece: &Piece, read: &impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for b in &piece.basis {
+        if let Basis::Quote { file, quote, .. } = b {
+            match read(file) {
+                None => out.push(format!("cannot read '{file}'. Use a path inside the project")),
+                Some(text) if !has_quote(&text, quote) => {
+                    out.push(format!("'{file}' does not contain: {quote}"));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TASK: (&str, &str) =
+        ("goal", "---\nby: lead\nintent: task\n---\nWhy?\n## Needs\n- fix (Fix): where?\n");
+    const SHAPE: (&str, &str) =
+        ("Fix", "---\nby: coder\nintent: shape\n---\n## Fields\n- line (integer): n\n");
+    const FIX: (&str, &str) = (
+        "fix-1",
+        "---\nby: coder\nintent: finding\nshape: Fix\nconfidence: high\nanswers: goal\n---\n\
+        ## line\n3\n## Basis\n- source log: \"boom  now\"\n",
+    );
+
+    fn puzzle(files: &[(&str, &str)]) -> Puzzle {
+        let files = files.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+        Puzzle::from_files(files, |f| (f == "log").then(|| "big\nboom\nnow".into()))
+    }
+
+    #[test]
+    fn reviews_are_optional() {
+        let p = puzzle(&[("a", &piece("by: x\nintent: finding\nconfidence: low"))]);
+        assert_eq!((p.gaps(false).len(), p.gaps(true).len()), (1, 2));
+        assert_eq!(puzzle(&[TASK, SHAPE, FIX]).quotes, 1);
+        assert_eq!(puzzle(&[TASK, SHAPE, ("f", &FIX.1.replace("boom", "x"))]).quotes, 0);
+    }
+
+    fn piece(head: &str) -> String {
+        format!("---\n{head}\n---\ntext\n## Basis\n- inference: because\n")
+    }
+
+    fn gaps(p: &Puzzle) -> Vec<String> {
+        assert_eq!(p.problems, []);
+        p.gaps(true).iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_puzzle_from_start_to_finish() {
+        let p = puzzle(&[TASK, SHAPE]);
+        assert!(gaps(&p)[0].starts_with("coder must answer goal.fix with a Fix: where?"));
+        let ask = "---\nby: x\nintent: question\n---\n## Needs\n- how (coder): which way?\n";
+        assert!(gaps(&puzzle(&[("ask", ask)]))[0].starts_with("coder must answer ask.how: which"));
+        let result = piece("by: lead\nintent: result\nconfidence: low\nbased_on: fix-1");
+        let review = "---\nby: tester\nintent: review\nagrees: Fix, end\n---\n";
+        let mut files = vec![TASK, SHAPE, FIX, ("end", &result), ("review", review)];
+        assert_eq!(gaps(&puzzle(&files)), [""; 0]);
+
+        let objection = piece("by: tester\nintent: objection\nconfidence: low\ncontradicts: fix-1");
+        files.push(("no", &objection));
+        assert!(gaps(&puzzle(&files))[0].contains("coder or tester replaces"));
+        let ruling = piece("by: lead\nintent: decision\nconfidence: low\nbased_on: no, fix-1");
+        let mut ruled = files.clone();
+        ruled.push(("ruling", &ruling));
+        assert!(gaps(&puzzle(&ruled))[0].contains("review ruling"));
+
+        let newer = FIX.1.replace("answers: goal", "answers: goal\nreplaces: fix-1");
+        files.push(("fix-2", &newer));
+        let left = gaps(&puzzle(&files));
+        assert!(left[0].contains("lead must update end") && left[1].contains("review fix-2"), "{left:?}");
+        assert_eq!(left.len(), 2);
+    }
+
+    #[test]
+    fn two_quotes_in_one_item() {
+        assert!(has_quote("a b c", "a\" and \"c"));
+        assert!(!has_quote("a b c", "a\" and \"x"));
+        assert!(has_quote("say \"hi\" now", "say \"hi\""));
+        assert!(!has_quote("a", "\""));
+    }
+
+    #[test]
+    fn wrong_pieces_are_reported() {
+        let bad = |name: &str, text: &str, part: &str| {
+            let p = puzzle(&[TASK, SHAPE, FIX, (name, text)]);
+            assert!(p.problems.iter().any(|(n, t)| n == name && t.contains(part)), "{:?}", p.problems);
+        };
+        bad("x", &FIX.1.replace("boom", "bang"), "does not contain");
+        bad("x", &FIX.1.replace("source log", "source ../log"), "cannot read");
+        bad("x", &FIX.1.replace("\n3\n", "\nthree\n"), "must be integer");
+        bad("x", &FIX.1.replace("shape: Fix\n", ""), "does not fit goal.fix");
+        bad("x", &FIX.1.replace("answers: goal", "answers: goal.nope"), "it answers: goal.fix");
+        bad("x", &FIX.1.replace("shape: Fix", "shape: goal"), "no shape named");
+        bad("x", &piece("by: a\nintent: finding\nconfidence: low\nbased_on: ghost"), "does not exist");
+        bad(
+            "x",
+            &piece("by: a\nintent: finding\nconfidence: low\nreplaces: fix-1"),
+            "only coder can replace",
+        );
+        bad("x", "---\nby: coder\nintent: review\nagrees: fix-1\n---\n", "your own piece");
+        let loops = |to| piece(&format!("by: a\nintent: finding\nconfidence: low\nreplaces: {to}"));
+        let p = puzzle(&[("a", &loops("b")), ("b", &loops("a"))]);
+        assert!(p.problems.iter().any(|(_, t)| t.contains("back to itself")));
+    }
+
+    #[test]
+    fn a_replaced_shape_applies_to_old_names() {
+        let shape = "---\nby: coder\nintent: shape\nreplaces: Fix\n---\n## Fields\n- line (integer): n\n- why (text): w\n";
+        let p = puzzle(&[TASK, SHAPE, FIX, ("Fix-2", shape)]);
+        assert!(p.problems[0].1.contains("'## why' is missing"));
+        let new = format!("{}\n## why\nx\n", FIX.1.replace("shape: Fix", "shape: Fix-2"));
+        assert_eq!(puzzle(&[TASK, SHAPE, ("fix-1", &new), ("Fix-2", shape)]).problems, []);
+    }
+
+    #[test]
+    fn the_export_is_typed() {
+        let json = puzzle(&[TASK, SHAPE, FIX]).export().unwrap();
+        let fix = json["pieces"].as_array().unwrap().iter().find(|p| p["name"] == "fix-1").unwrap();
+        assert_eq!(fix["body"]["line"], 3);
+        assert_eq!(fix["shape"], "Fix");
+        assert_eq!(fix["links"], json!([{"rel": "answers", "to": "goal", "need": "fix"}]));
+    }
+}

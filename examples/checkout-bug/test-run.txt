@@ -1,0 +1,5 @@
+$ pytest tests/test_cart.py -v
+test_checkout_three_items PASSED
+test_checkout_one_item PASSED
+test_checkout_with_coupon PASSED
+3 passed in 0.12s

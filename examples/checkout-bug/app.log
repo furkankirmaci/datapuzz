@@ -1,0 +1,7 @@
+10:01:58 INFO  deploy: version 2.4.0 live
+10:02:11 WARN  db: slow query 840ms table=orders
+10:02:14 ERROR checkout: 500 ZeroDivisionError cart=8812 items=0 coupon=SAVE10
+10:02:19 INFO  checkout: 200 cart=8813 items=3 coupon=none
+10:02:41 WARN  db: slow query 910ms table=orders
+10:02:44 INFO  checkout: 200 cart=8815 items=1 coupon=SAVE10
+10:03:02 ERROR checkout: 500 ZeroDivisionError cart=8820 items=0 coupon=none

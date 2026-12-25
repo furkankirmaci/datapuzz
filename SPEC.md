@@ -1,0 +1,73 @@
+# datapuzz format 0.1
+
+[GUIDE.md](GUIDE.md) explains the format to agents. This page has the exact rules, for other implementations.
+
+## File
+
+A piece is a UTF-8 file named `NAME.puzz.md`. `NAME` has only ASCII letters, digits, `-` and `_`. A puzzle is
+the set of pieces in one folder. Other files in it are ignored.
+
+The file starts with a header: `---`, then lines of `key: value`, then `---`. This is not full YAML.
+
+| Key | Value |
+|---|---|
+| `by` | Author. Required |
+| `intent` | `task`, `shape`, `finding`, `question`, `objection`, `review`, `decision` or `result`. Required |
+| `shape` | Name of a piece with intent `shape` |
+| `confidence` | `low`, `medium` or `high`. Anything after the first word is ignored |
+| `based_on`, `answers`, `agrees`, `contradicts`, `replaces` | Piece names, separated by commas. `[` and `]` around the list and the ending `.puzz.md` are ignored |
+
+Empty values count as absent, and other keys are errors. A name in `answers` can be followed by `.` and the name
+of a need. Without it, the target must have exactly one need.
+
+The rest is Markdown. A line `## WORD`, where `WORD` has only the characters allowed in names, starts a section,
+except in a code block. `\## WORD` is the text `## WORD`. The text before the first section is the message of the
+piece. `Basis`, `Needs` and `Fields` have a meaning of their own. Every other section is a field of the body. Any
+longer heading is ordinary text, and after one of the three it ends that section and continues the message. A
+section that appears again continues the first one. With a `shape`, a field must not appear twice.
+
+In Basis and Needs each line is an item, with or without `- `, and an indented line continues the item above.
+
+- **Basis:** `source FILE: "QUOTE"` is a quote. So are `tool FILE: "QUOTE"` and `FILE: "QUOTE"` if `FILE` has no
+  spaces and contains `.` or `/`. A remark in parentheses can follow `FILE`. `tool` marks saved tool output. Backticks can stand in place of the quotation
+  marks, and a remark can follow. The quote must be found in the file, where every run of whitespace counts as
+  one space. One item can hold several quotes. `FILE` is a relative path inside the project, without `..`. `assumption: TEXT` is not verified. Any
+  other item is reasoning, but one that starts with `source ` must be a quote.
+- **Needs:** `NAME: TEXT` or `NAME (FROM): TEXT`. `FROM` is the shape that the answer must have or, if no shape
+  has that name, who is asked. Names are unique in the piece. `TEXT: TEXT` asks whoever the
+  first text says. An item that starts with `none` is ignored.
+- **Fields:** `NAME (TYPE): TEXT`. `TYPE` is `text`, `number`, `integer`, `boolean` or `choice: A | B`, then
+  optionally ` list` (not for `choice`), then optionally `, optional`. Names are lower case and unique. A list
+  value is written as `- ` items, and so are the fields themselves.
+
+## Rules for one piece
+
+- `finding`, `objection`, `decision` and `result` need `confidence` and at least one basis.
+- `confidence` is not `high` when every basis is an assumption.
+- `shape` needs Fields, and only `shape` has them. `question` needs Needs, `objection` needs `contradicts`,
+  `review` needs `agrees`, and `decision` and `result` need `based_on`.
+
+## Rules between pieces
+
+- Links name existing pieces and never form a loop.
+- Only the author of a piece can replace it, and nobody agrees with their own piece.
+- A piece with a `shape` has every required field of it, with values of the right type, and no other fields.
+- A piece that answers a need with a shape has that shape.
+- When a shape was replaced, its old name stands for the newest version.
+
+## Gaps
+
+A piece is *live* until another piece replaces it. A puzzle is complete when it has no mistakes and none of
+these gaps:
+
+- **hole:** no live piece answers a need of a live piece. An answer to an older version still counts;
+- **conflict:** a live piece contradicts a live piece, and no live `decision` is based on both;
+- **stale:** a live piece is based on a replaced one;
+- **unreviewed**, only if reviews are asked for: no live piece by another author agrees with, contradicts or is
+  based on a live `shape`, `finding`, `decision` or `result`;
+- **no result:** there is no live piece with intent `result`.
+
+## Export
+
+The JSON has `datapuzz: "0.1"` and `pieces`. A piece has the header values, `text`, `body` typed by its shape,
+`basis`, `links` and `needs`. A shape also has `body_schema`, a JSON Schema for the body of its pieces.
