@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::audit::git;
+use crate::piece::Piece;
 
 const MARK: &str = "<!-- datapuzz -->";
 
@@ -23,6 +24,17 @@ fn add_hooks(settings: &str, command: &str) -> Result<String> {
         }
     }
     Ok(format!("{all:#}\n"))
+}
+
+const SETUP: &str = "Record all work in this folder. `datapuzz init` set this up in ";
+
+/// Whether a piece is the one that `init` writes, with nothing added. It needs no signature.
+pub(crate) fn is_setup(piece: &Piece) -> bool {
+    let list = piece.text.strip_prefix(SETUP).and_then(|t| t.strip_suffix('.'));
+    let known = ["`.claude/settings.json`", "`AGENTS.md`", "`CLAUDE.md`"];
+    let bare =
+        piece.basis.is_empty() && piece.needs.is_empty() && piece.body.is_empty() && piece.links.is_empty();
+    piece.name == "setup" && bare && list.is_some_and(|l| l.split(", ").all(|n| known.contains(&n)))
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -68,10 +80,7 @@ pub fn enforce(root: &Path, dir: &str) -> Result<(Vec<String>, Option<String>)> 
     let names: Vec<_> = files.iter().map(|(n, _)| format!("`{n}`")).collect();
     let setup = format!("{dir}/setup.puzz.md");
     if !root.join(&setup).exists() {
-        let text = format!(
-            "---\nby: datapuzz\nintent: task\n---\n\nRecord all work in this folder. `datapuzz init` set this up in {}.\n",
-            names.join(", ")
-        );
+        let text = format!("---\nby: datapuzz\nintent: task\n---\n\n{SETUP}{}.\n", names.join(", "));
         files.push((setup, text));
     }
 
@@ -79,7 +88,7 @@ pub fn enforce(root: &Path, dir: &str) -> Result<(Vec<String>, Option<String>)> 
     let hooks = root.join(PathBuf::from(hooks.first().context("no folder for git hooks")?.trim()));
     let hook = hooks.join("pre-commit");
     let script = format!(
-        "#!/bin/sh\n# datapuzz: agents must record their work\nexec datapuzz check {dir} --strict --hook\n"
+        "#!/bin/sh\n# datapuzz: agents must record their work\ndatapuzz check {dir} --strict --hook || exit 1\ndatapuzz seal {dir} && git add -- {dir}\n"
     );
     let old = read(&hook)?;
     let mut warning = None;
@@ -90,7 +99,7 @@ pub fn enforce(root: &Path, dir: &str) -> Result<(Vec<String>, Option<String>)> 
         fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     } else if !old.contains("datapuzz check") {
         warning = Some(format!(
-            "{} exists. Add this line to it: datapuzz check {dir} --strict --hook || exit 1",
+            "{} exists. Add to it: datapuzz check {dir} --strict --hook || exit 1; datapuzz seal {dir} && git add -- {dir}",
             hook.display()
         ));
     }
@@ -137,6 +146,9 @@ mod tests {
         git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
         assert_eq!(enforce(&root, "puzzle").unwrap().1, None);
         assert_eq!(unseen(&root.join("puzzle"), &root, "HEAD").unwrap(), [""; 0]);
+        let setup = fs::read_to_string(root.join("puzzle/setup.puzz.md")).unwrap();
+        assert!(is_setup(&Piece::parse("setup", &setup).unwrap()));
+        assert!(!is_setup(&Piece::parse("setup", &(setup + "psst")).unwrap()));
         assert!(fs::read_to_string(root.join("CLAUDE.md")).unwrap().starts_with("My rules\n"));
         let first = fs::read_to_string(root.join("AGENTS.md")).unwrap();
         enforce(&root, "puzzle").unwrap();

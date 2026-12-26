@@ -108,6 +108,7 @@ impl Signers {
     /// Checks the signature file of every piece in `dir`.
     pub fn check<'a>(&self, dir: &Path, pieces: impl Iterator<Item = &'a Piece>) -> Vec<(String, String)> {
         pieces
+            .filter(|p| !crate::enforce::is_setup(p))
             .filter_map(|p| {
                 let path = dir.join(format!("{}{EXTENSION}", p.name));
                 let text = fs::read_to_string(&path).unwrap_or_default();

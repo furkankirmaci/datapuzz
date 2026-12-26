@@ -25,7 +25,7 @@ see what they say, and to check it. That is what datapuzz is for:
   back a claim.
 - **Prove who wrote it.** Pieces can be signed.
 - **Keep out what is hidden.** An agent can be run so that only what it says in pieces reaches the project.
-- **Keep it.** Objections and corrections stay on record, and git shows every change.
+- **Keep it.** Objections and corrections stay on record. A chain of hashes shows if a piece was changed or removed.
 
 It works with any agent that can read and write files. [Limits](#limits) says what it cannot do.
 
@@ -102,6 +102,8 @@ missing  the lead must write a result
 | `datapuzz init [DIR] [--optional]` | Create the folder with the guide, and make agents use it |
 | `datapuzz run AUTHOR COMMAND` | Run an agent, and take over only what it says in pieces |
 | `datapuzz check [DIR] [--review] [--wait SECONDS]` | List mistakes and gaps, with `--review` also unreviewed claims. The exit code is 1 if there are mistakes, so it works in CI |
+| `datapuzz report [DIR]` | One page for people, as Markdown |
+| `datapuzz seal [DIR]` | Put new pieces into the record |
 | `datapuzz read [DIR]` | All current pieces at once, with what is in doubt first. Saves an agent from opening every file |
 | `datapuzz list [DIR]` | One line per piece, with a warning on those in doubt. For large puzzles |
 | `datapuzz export [DIR]` | Typed JSON, for programs and for messages such as A2A or MCP |
@@ -133,8 +135,15 @@ work is taken over only if
 - its new pieces name every file and folder that it created, changed or deleted;
 - nothing is hidden in the pieces, and it did not touch the pieces of others.
 
-Otherwise nothing is taken over, and you see why. With `--key` the pieces are signed after these checks, so the agent
+Otherwise nothing is taken over, and you see why. Accepted pieces go into the record. With `--key` the pieces are signed after these checks, so the agent
 never needs the key. Start it in the top folder of a git repository.
+
+[container/](container) has a ready setup for Docker. The agent sees only the copy of the project, and reaches only the
+addresses in `allowed-hosts`:
+
+```
+datapuzz run code_reader "docker compose -f /full/path/to/container/compose.yml run --rm -T agent claude -p \"Work on the goal in puzzle\" --permission-mode acceptEdits" --key reader.key
+```
 
 The other is a required check in CI: `datapuzz check puzzle --strict --since origin/main` fails if no new piece names a
 change. Protect the main branch, so that nobody can go around it.
@@ -150,12 +159,29 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
   start. The others are listed as not run.
 - **`--tested`** requires that a test which passed backs every claim. A decision or result can also rest on claims that
   all have one.
+- **`--before REVISION`** does not count tests that also pass in that revision, so a test that always passes proves
+  nothing. Use it when the claims are about a change.
 - **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader reader.key` makes a private key
   and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign reader.key
   puzzle/fix.puzz.md`. The signatures are standard Ed25519.
 - **`--strict`** reports invisible characters, comments that Markdown does not show, other files in the puzzle folder,
   and new or changed files and empty folders in the project that no new piece names. It needs git. With
   `--since REVISION` it also covers what was committed after that revision.
+
+`datapuzz report` takes the same options and prints one page for people: the result, how it was reached, who objected,
+and what nobody verified.
+
+### The record
+
+`datapuzz seal` adds new pieces to `puzzle/record.log`. The git hook and `datapuzz run` do that by themselves. Each line
+has the hash of the line before, of the piece and of the files that it quotes. So `check` notices if
+
+- a recorded piece was changed or removed. To correct one, write a new piece that `replaces` it;
+- a quoted file has changed since. The claim is then marked as dated, not as wrong.
+
+Someone could still write a whole new record. `--strict` compares it with the one in git, and `seal` prints a `head`
+that you can keep elsewhere. If two branches both added to the record, take the one from the main branch and run
+`datapuzz seal` again.
 
 It never calls an AI model. In Rust, use the same functions through `datapuzz::puzzle::Puzzle`.
 `Piece::body_schema()` turns a shape into a JSON Schema for structured model output.

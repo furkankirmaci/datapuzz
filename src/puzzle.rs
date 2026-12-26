@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 use crate::piece::{Basis, EXTENSION, Intent, Need, Piece, Rel};
+use crate::record::{Record, hash};
 
 #[derive(Debug, Default)]
 pub struct Puzzle {
@@ -17,6 +18,11 @@ pub struct Puzzle {
     pub problems: Vec<(String, String)>,
     /// How many quotes were found in their files.
     pub quotes: usize,
+    /// Quotes of recorded pieces from files that have changed since, as (piece name, what changed).
+    pub dated: Vec<(String, String)>,
+    pub record: Record,
+    /// The quoted files, as they are now.
+    pub sources: BTreeMap<String, Option<String>>,
 }
 
 /// Something that keeps the puzzle from being finished. `Display` says who can do what about it.
@@ -72,6 +78,10 @@ impl Puzzle {
     /// Reads every piece in `dir`. Quoted files are looked up from `root`. Without it, they are
     /// looked up from the current folder and then from the folder that `dir` is in.
     pub fn load(dir: &Path, root: Option<&Path>) -> Result<Self> {
+        Self::load_with(dir, root, Record::load(dir)?)
+    }
+
+    pub(crate) fn load_with(dir: &Path, root: Option<&Path>, record: Record) -> Result<Self> {
         let mut files = BTreeMap::new();
         for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
             let path = entry?.path();
@@ -85,7 +95,7 @@ impl Puzzle {
         let beside = dir.join("..");
         let roots = root.map_or_else(|| vec![Path::new("."), &beside], |r| vec![r]);
         // Files inside the root only, so a piece cannot probe the rest of the disk.
-        Ok(Self::from_files(files, |file| {
+        Ok(Self::build(files, record, |file| {
             let inside =
                 Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
             inside
@@ -96,18 +106,28 @@ impl Puzzle {
     }
 
     pub fn from_files(files: BTreeMap<String, String>, read: impl Fn(&str) -> Option<String>) -> Self {
-        let mut puzzle = Puzzle::default();
+        Self::build(files, Record::default(), read)
+    }
+
+    fn build(files: BTreeMap<String, String>, record: Record, read: impl Fn(&str) -> Option<String>) -> Self {
+        let mut puzzle = Puzzle { problems: record.check(&files), record, ..Puzzle::default() };
         for (name, text) in files {
             match Piece::parse(&name, &text) {
                 Ok(piece) => drop(puzzle.pieces.insert(name, piece)),
                 Err(list) => puzzle.problems.extend(list.into_iter().map(|p| (name.clone(), p))),
             }
         }
+        for b in puzzle.pieces.values().flat_map(|p| &p.basis) {
+            if let Basis::Quote { file, .. } = b {
+                puzzle.sources.entry(file.clone()).or_insert_with(|| read(file));
+            }
+        }
         let mut found = Vec::new();
+        let mut dated = Vec::new();
         for piece in puzzle.pieces.values() {
             let mut list = puzzle.check_links(piece);
             list.extend(puzzle.check_body(piece));
-            list.extend(check_quotes(piece, &read));
+            list.extend(puzzle.check_quotes(piece, &mut dated));
             found.extend(list.into_iter().map(|p| (piece.name.clone(), p)));
         }
         if let Some(name) = puzzle.find_loop() {
@@ -117,7 +137,9 @@ impl Puzzle {
         let quoted = puzzle.pieces.values().flat_map(|p| &p.basis);
         let wrong = |t: &str| t.contains("' does not contain: ") || t.starts_with("cannot read '");
         puzzle.quotes = quoted.filter(|b| matches!(b, Basis::Quote { .. })).count()
-            - puzzle.problems.iter().filter(|(_, t)| wrong(t)).count();
+            - puzzle.problems.iter().filter(|(_, t)| wrong(t)).count()
+            - dated.len();
+        puzzle.dated = dated;
         puzzle
     }
 
@@ -162,6 +184,32 @@ impl Puzzle {
                     out.push(format!("'{}' is your own piece: someone else must review it", l.to));
                 }
                 _ => {}
+            }
+        }
+        out
+    }
+
+    /// A recorded piece was checked when it was recorded. If the file has changed since, the quote is
+    /// not wrong but from an older version.
+    fn check_quotes(&self, piece: &Piece, dated: &mut Vec<(String, String)>) -> Vec<String> {
+        let mut out = Vec::new();
+        let entry = self.record.of(&piece.name);
+        for b in &piece.basis {
+            let Basis::Quote { file, quote, .. } = b else {
+                continue;
+            };
+            let text = self.sources.get(file).and_then(Option::as_ref);
+            let then = entry.and_then(|e| e.files.get(file));
+            if then.is_some_and(|then| text.map(|t| hash(t)).as_ref() != Some(then)) {
+                dated.push((piece.name.clone(), format!("quotes '{file}', which has changed since")));
+                continue;
+            }
+            match text {
+                None => out.push(format!("cannot read '{file}'. Use a path inside the project")),
+                Some(text) if !has_quote(text, quote) => {
+                    out.push(format!("'{file}' does not contain: {quote}"));
+                }
+                Some(_) => {}
             }
         }
         out
@@ -342,22 +390,6 @@ fn has_quote(text: &str, quote: &str) -> bool {
     let text = squash(text);
     let has = |q: &str| !q.trim().is_empty() && text.contains(&squash(q));
     has(quote) || (quote.contains('"') && quote.split('"').step_by(2).all(has))
-}
-
-fn check_quotes(piece: &Piece, read: &impl Fn(&str) -> Option<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for b in &piece.basis {
-        if let Basis::Quote { file, quote, .. } = b {
-            match read(file) {
-                None => out.push(format!("cannot read '{file}'. Use a path inside the project")),
-                Some(text) if !has_quote(&text, quote) => {
-                    out.push(format!("'{file}' does not contain: {quote}"));
-                }
-                Some(_) => {}
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

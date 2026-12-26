@@ -5,7 +5,7 @@
 ## File
 
 A piece is a UTF-8 file named `NAME.puzz.md`. `NAME` has only ASCII letters, digits, `-` and `_`. A puzzle is
-the set of pieces in one folder. Other files in it are ignored.
+the set of pieces in one folder. Other files in it are ignored, except `record.log`.
 
 The file starts with a header: `---`, then lines of `key: value`, then `---`. This is not full YAML.
 
@@ -46,7 +46,8 @@ In Basis and Needs each line is an item, with or without `- `, and an indented l
 - `finding`, `objection`, `decision` and `result` need `confidence` and at least one basis.
 - `confidence` is not `high` when every basis is an assumption.
 - `shape` needs Fields, and only `shape` has them. `question` needs Needs, `objection` needs `contradicts`,
-  `review` needs `agrees`, and `decision` and `result` need `based_on`.
+  `review` needs `agrees`, and `decision` and `result` need `based_on`,
+  or a quote or test in Basis.
 
 ## Rules between pieces
 
@@ -82,6 +83,18 @@ UTF-8. Every line end is a single `\n`.
 A signers file has one `PUBLIC_KEY AUTHOR` per line, with the key as 64 hexadecimal digits. `AUTHOR` is the
 value of `by`, and an author can have several keys. Lines that start with `#` are ignored. If signatures are asked
 for, every piece must have one from a key of its author.
+
+## Record
+
+`record.log` in the puzzle folder has one JSON object per line and only grows:
+
+- `n`: number of the line, from 1. `piece`: name of the piece. No piece is in it twice.
+- `sha256`: SHA-256 of the piece, in hexadecimal digits. `files`: the same for each file it quotes.
+- `time`: seconds since 1970. `prev`: SHA-256 of the line before, without its line end, or empty in the first line.
+
+Line ends count as a single `\n` in every hash. Only pieces without mistakes are added. It is a mistake if the chain
+does not fit, or if a recorded piece was changed or is missing. If a file that a recorded piece quotes has changed
+since, the quote is *dated*, not wrong.
 
 ## Export
 

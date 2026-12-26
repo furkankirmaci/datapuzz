@@ -473,7 +473,11 @@ impl Piece {
                 need(self.links_with(Rel::Agrees), "a review needs 'agrees'. To disagree, write an objection")
             }
             Intent::Decision | Intent::Result => {
-                need(self.links_with(Rel::BasedOn), "a decision or result needs 'based_on'");
+                let shown = self.basis.iter().any(|b| matches!(b, Basis::Quote { .. } | Basis::Test(_)));
+                need(
+                    shown || self.links_with(Rel::BasedOn),
+                    "a decision or result needs 'based_on', or a quote or test in Basis",
+                );
             }
             Intent::Task | Intent::Finding => {}
         }

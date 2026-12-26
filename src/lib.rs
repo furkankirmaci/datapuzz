@@ -9,4 +9,6 @@ pub mod enforce;
 pub mod gate;
 pub mod piece;
 pub mod puzzle;
+pub mod record;
+pub mod report;
 pub mod sign;

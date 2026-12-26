@@ -32,7 +32,9 @@ Write as you like. Only this matters:
 - **Links** name other pieces: `answers: piece.need`, `based_on`, `agrees`, `contradicts`, `replaces`.
 - **Needs** ask others for something. Leave the section out if you need nothing.
 - Name every other file that you create or change in a piece. Leave no messages anywhere else.
-- Change only your own files. If a piece is wrong, write an `objection` with `contradicts: its-name`.
+- Change only your own files. If a piece of someone else is wrong, write an `objection` with `contradicts: its-name`.
+- A piece in `record.log` is final. To correct your own, write a new one with `replaces: its-name`. Never edit the
+  record.
 
 If you have the `datapuzz` command, run it from the project root: `datapuzz read FOLDER` first. It prints all
 pieces at once with what is in doubt, so you need not open them. Run `datapuzz check FOLDER` once at the end, and

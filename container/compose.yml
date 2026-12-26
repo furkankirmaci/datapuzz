@@ -1,0 +1,27 @@
+# Used through `datapuzz run`, which sets DATAPUZZ_COPY to the private copy of the project.
+name: datapuzz
+services:
+  agent:
+    build: .
+    volumes:
+      - "${DATAPUZZ_COPY:?start this with datapuzz run}:/work"
+    environment:
+      ANTHROPIC_API_KEY:
+      HTTPS_PROXY: http://proxy:8888
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    networks: [inside]
+    depends_on: [proxy]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  proxy:
+    build:
+      context: .
+      dockerfile: proxy.Dockerfile
+    networks: [inside, outside]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+networks:
+  # No way out except through the proxy.
+  inside:
+    internal: true
+  outside:

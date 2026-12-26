@@ -5,14 +5,15 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Parser, Subcommand};
-use datapuzz::audit;
+use clap::{Args, Parser, Subcommand};
+use datapuzz::audit::{self, Audit, Rules};
 use datapuzz::enforce;
 use datapuzz::gate::{self, Outcome};
 use datapuzz::piece::Piece;
 use datapuzz::piece::Rel;
 use datapuzz::puzzle::Puzzle;
 use datapuzz::sign::{self, Signers};
+use datapuzz::{record, report};
 
 /// Objects that AI agents share as Markdown files, and that fit together like a puzzle.
 #[derive(Parser)]
@@ -20,6 +21,46 @@ use datapuzz::sign::{self, Signers};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Args)]
+struct RuleArgs {
+    /// Folder that quoted file paths start from. By default the current one, then the one DIR is in
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// Run this command if a piece names it as a test. Must match word for word. Can be repeated
+    #[arg(long, value_name = "COMMAND")]
+    run: Vec<String>,
+    /// Require that a test which passed backs every claim
+    #[arg(long)]
+    tested: bool,
+    /// Do not count tests that also pass in this git revision, because they do not show the change
+    #[arg(long, value_name = "REVISION")]
+    before: Option<String>,
+    /// Require signatures that match this file, which `datapuzz key` makes the lines for
+    #[arg(long, value_name = "FILE")]
+    signers: Option<PathBuf>,
+    /// Also report hidden text, and new or changed files that no piece names. Needs git
+    #[arg(long)]
+    strict: bool,
+    /// With --strict, compare with this git revision
+    #[arg(long, value_name = "REVISION", default_value = "HEAD", requires = "strict")]
+    since: String,
+}
+
+impl RuleArgs {
+    fn audit(self, dir: &Path) -> Result<Audit> {
+        let signers = match &self.signers {
+            None => None,
+            Some(file) => {
+                let text = fs::read_to_string(file);
+                Some(Signers::parse(&text.with_context(|| format!("cannot read {}", file.display()))?)?)
+            }
+        };
+        let since = self.strict.then_some(self.since);
+        let rules = Rules { run: self.run, tested: self.tested, before: self.before, signers, since };
+        audit::audit(dir, self.root.as_deref(), &rules)
+    }
 }
 
 #[derive(Subcommand)]
@@ -36,33 +77,31 @@ enum Command {
     Check {
         #[arg(default_value = "puzzle")]
         dir: PathBuf,
-        /// Folder that quoted file paths start from. By default the current one, then the one DIR is in
-        #[arg(long)]
-        root: Option<PathBuf>,
+        #[command(flatten)]
+        rules: RuleArgs,
         /// Also list claims that no other agent has reviewed
         #[arg(long)]
         review: bool,
         /// First wait up to this many seconds for a file in the folder to change
         #[arg(long, default_value_t = 0)]
         wait: u64,
-        /// Run this command if a piece names it as a test. Must match word for word. Can be repeated
-        #[arg(long, value_name = "COMMAND")]
-        run: Vec<String>,
-        /// Require that a test which passed backs every claim
-        #[arg(long)]
-        tested: bool,
-        /// Require signatures that match this file, which `datapuzz key` makes the lines for
-        #[arg(long, value_name = "FILE")]
-        signers: Option<PathBuf>,
-        /// Also report hidden text, and new or changed files that no piece names. Needs git
-        #[arg(long)]
-        strict: bool,
-        /// With --strict, compare with this git revision
-        #[arg(long, value_name = "REVISION", default_value = "HEAD", requires = "strict")]
-        since: String,
         /// For hooks: say nothing if all is well. Otherwise explain on standard error and exit with 2
         #[arg(long)]
         hook: bool,
+    },
+    /// Print an audit report for people, as Markdown
+    Report {
+        #[arg(default_value = "puzzle")]
+        dir: PathBuf,
+        #[command(flatten)]
+        rules: RuleArgs,
+    },
+    /// Put new pieces into the record, so that nobody can change or remove them unnoticed
+    Seal {
+        #[arg(default_value = "puzzle")]
+        dir: PathBuf,
+        #[arg(long)]
+        root: Option<PathBuf>,
     },
     /// Print all current pieces, short, with what is in doubt and what is missing
     Read {
@@ -156,30 +195,12 @@ fn main() -> Result<ExitCode> {
                 println!("Created {}. Tell your agents to read it.", guide.display());
             }
         }
-        Command::Check { dir, root, review, wait, run, tested, signers, strict, since, hook } => {
+        Command::Check { dir, rules, review, wait, hook } => {
             let (before, end) = (snapshot(&dir)?, Instant::now() + Duration::from_secs(wait));
             while Instant::now() < end && snapshot(&dir)? == before {
                 std::thread::sleep(Duration::from_millis(500));
             }
-            let mut puzzle = Puzzle::load(&dir, root.as_deref())?;
-            let quotes = puzzle.quotes;
-            let base = root.as_deref().unwrap_or(Path::new("."));
-            // Before the tests, which can leave files behind.
-            let unseen = if strict { audit::unseen(&dir, base, &since)? } else { vec![] };
-            let (failed, skipped) = audit::run_tests(puzzle.live(), &run, base);
-            if tested {
-                let passed = |c: &str| {
-                    run.iter().any(|r| r == c) && !failed.iter().any(|(_, f)| f.contains(&format!("`{c}`")))
-                };
-                puzzle.problems.extend(audit::untested(&puzzle, &passed));
-            }
-            puzzle.problems.extend(failed);
-            if let Some(file) = &signers {
-                let text =
-                    fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
-                let bad = Signers::parse(&text)?.check(&dir, puzzle.pieces.values());
-                puzzle.problems.extend(bad);
-            }
+            let Audit { puzzle, unseen, skipped, weak, .. } = rules.audit(&dir)?;
             if hook {
                 if puzzle.problems.is_empty() && unseen.is_empty() {
                     return Ok(ExitCode::SUCCESS);
@@ -206,7 +227,13 @@ fn main() -> Result<ExitCode> {
             for (name, command) in &skipped {
                 println!("not run  {name}: `{command}`. Read it, then allow it with --run");
             }
-            println!("{quotes} quotes found in their files");
+            for (name, command) in &weak {
+                println!("weak     {name}: `{command}` also passes without the change");
+            }
+            for (name, what) in &puzzle.dated {
+                println!("dated    {name} {what}");
+            }
+            println!("{} quotes found in their files", puzzle.quotes);
             if !puzzle.problems.is_empty() || !unseen.is_empty() {
                 return Ok(ExitCode::FAILURE);
             }
@@ -226,6 +253,13 @@ fn main() -> Result<ExitCode> {
             for (name, problem) in &puzzle.problems {
                 println!("WARNING {name}: {problem}");
             }
+        }
+        Command::Report { dir, rules } => print!("{}", report::report(&rules.audit(&dir)?)),
+        Command::Seal { dir, root } => {
+            for name in record::seal(&dir, root.as_deref())? {
+                println!("recorded {name}");
+            }
+            println!("head {}", record::Record::load(&dir)?.head);
         }
         Command::Read { dir, root } => {
             let puzzle = Puzzle::load(&dir, root.as_deref())?;

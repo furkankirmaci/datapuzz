@@ -8,35 +8,121 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::piece::{Basis, EXTENSION, Intent, Piece, Rel};
+use crate::piece::{Basis, EXTENSION, Intent, Rel};
 use crate::puzzle::Puzzle;
+use crate::record;
+use crate::sign::Signers;
 
 /// Notes about pieces, as (piece name, what happened).
 pub type Notes = Vec<(String, String)>;
 
-/// Runs the tests that pieces name in Basis, but only the commands in `allowed`, word for word.
-/// Agents write the commands, so a person decides which ones run. Returns the tests that failed
-/// and those that did not run.
-pub fn run_tests<'a>(
-    pieces: impl Iterator<Item = &'a Piece>,
-    allowed: &[String],
-    root: &Path,
-) -> (Notes, Notes) {
-    let (mut failed, mut skipped) = (Vec::new(), Vec::new());
-    let mut results: BTreeMap<&str, Option<String>> = BTreeMap::new();
-    for piece in pieces {
-        for command in piece.basis.iter().filter_map(|b| match b {
-            Basis::Test(command) => Some(command.as_str()),
+/// What an audit looks at, apart from the pieces themselves.
+#[derive(Debug, Default)]
+pub struct Rules {
+    /// Tests that may run, word for word. Agents write them, so a person decides which ones run.
+    pub run: Vec<String>,
+    /// Every claim needs a test that passed.
+    pub tested: bool,
+    /// A test counts only if it fails in this git revision.
+    pub before: Option<String>,
+    pub signers: Option<Signers>,
+    /// Look for hidden text, and for changes since this git revision that no piece names.
+    pub since: Option<String>,
+}
+
+/// The puzzle with everything that was found. The mistakes are in `puzzle.problems`.
+#[derive(Debug, Default)]
+pub struct Audit {
+    pub puzzle: Puzzle,
+    pub unseen: Vec<String>,
+    pub passed: BTreeSet<String>,
+    /// Tests that were not run, as (piece name, command).
+    pub skipped: Notes,
+    /// Tests that also pass in the revision before the change.
+    pub weak: Notes,
+    pub signatures: bool,
+    pub strict: bool,
+}
+
+pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
+    let mut out = Audit { puzzle: Puzzle::load(dir, root)?, ..Audit::default() };
+    let base = root.unwrap_or(Path::new("."));
+    // Before the tests, which can leave files behind.
+    if let Some(since) = &rules.since {
+        out.unseen = unseen(dir, base, since)?;
+        out.strict = true;
+    }
+    let mut tests: Notes = Vec::new();
+    for p in out.puzzle.live() {
+        tests.extend(p.basis.iter().filter_map(|b| match b {
+            Basis::Test(command) => Some((p.name.clone(), command.clone())),
             _ => None,
-        }) {
-            if !allowed.iter().any(|a| a == command) {
-                skipped.push((piece.name.clone(), command.into()));
-            } else if let Some(problem) = results.entry(command).or_insert_with(|| run(command, root)) {
-                failed.push((piece.name.clone(), format!("the test `{command}` failed: {problem}")));
-            }
+        }));
+    }
+    let (tests, skipped): (Notes, Notes) = tests.into_iter().partition(|(_, c)| rules.run.contains(c));
+    out.skipped = skipped;
+    let commands: BTreeSet<&String> = tests.iter().map(|(_, c)| c).collect();
+    let mut failed = BTreeMap::new();
+    for command in commands {
+        match run(command, base) {
+            None => drop(out.passed.insert(command.clone())),
+            Some(problem) => drop(failed.insert(command, problem)),
         }
     }
-    (failed, skipped)
+    let mut good = out.passed.clone();
+    if let Some(before) = &rules.before {
+        let weak = still_passing(&out.passed, base, before)?;
+        good.retain(|c| !weak.contains(c));
+        out.weak = tests.iter().filter(|(_, c)| weak.contains(c)).cloned().collect();
+    }
+    if rules.tested {
+        let bad = untested(&out.puzzle, &|c| good.contains(c));
+        out.puzzle.problems.extend(bad);
+    }
+    for (name, command) in &tests {
+        if let Some(problem) = failed.get(command) {
+            out.puzzle.problems.push((name.clone(), format!("the test `{command}` failed: {problem}")));
+        }
+    }
+    if let Some(signers) = &rules.signers {
+        let bad = signers.check(dir, out.puzzle.pieces.values());
+        out.puzzle.problems.extend(bad);
+        out.signatures = true;
+    }
+    Ok(out)
+}
+
+/// The tests that also pass in an older revision, and so do not show what changed. Files that a
+/// command names are taken from now, because the test itself is often new.
+fn still_passing(commands: &BTreeSet<String>, root: &Path, revision: &str) -> Result<BTreeSet<String>> {
+    let commit =
+        git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{commit}}")])?;
+    let commit = commit.first().context("no such revision")?.trim().to_string();
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.first().map(|p| p.trim().to_string()).unwrap_or_default();
+    let mut weak = BTreeSet::new();
+    for (i, command) in commands.iter().enumerate() {
+        let old = std::env::temp_dir().join(format!("datapuzz-old-{}-{i}", std::process::id()));
+        let path = old.to_string_lossy().into_owned();
+        git(root, &["worktree", "add", "-q", "--detach", &path, &commit])?;
+        let base = old.join(&prefix);
+        let copied = command
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ':'))
+            .filter(|w| {
+                !w.is_empty() && !w.contains("..") && Path::new(w).is_relative() && root.join(w).is_file()
+            })
+            .try_for_each(|w| {
+                let to = base.join(w);
+                fs::create_dir_all(to.parent().unwrap_or(&base))?;
+                fs::copy(root.join(w), to).map(drop)
+            });
+        if copied.is_ok() && run(command, &base).is_none() {
+            weak.insert(command.clone());
+        }
+        git(root, &["worktree", "remove", "--force", &path])?;
+        copied?;
+    }
+    Ok(weak)
 }
 
 /// The command in `cmd` on Windows, and in `sh` elsewhere.
@@ -178,8 +264,20 @@ pub fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
         if let Some(piece) = name.strip_suffix(EXTENSION) {
             let text = fs::read_to_string(dir.join(name)).unwrap_or_default();
             out.extend(hidden_text(&text).into_iter().map(|h| format!("{piece}: {h}")));
-        } else if name != "README.md" && !name.strip_suffix(".sig").is_some_and(|n| names.contains(n)) {
+        } else if name != "README.md"
+            && name != record::FILE
+            && !name.strip_suffix(".sig").is_some_and(|n| names.contains(n))
+        {
             out.push(format!("{name}: is in the puzzle folder, but is not a piece"));
+        }
+    }
+
+    // The record only grows. Without the file in the old revision there is nothing to compare.
+    let old = format!("{since}:./{}", record::FILE);
+    if let Ok(old) = git(dir, &["show", "--end-of-options", &old]) {
+        let now = fs::read_to_string(dir.join(record::FILE)).unwrap_or_default();
+        if !old.concat().lines().eq(now.lines().take(old.concat().lines().count())) {
+            out.push(format!("{}: entries from {since} were changed or removed", record::FILE));
         }
     }
 
@@ -259,19 +357,51 @@ mod tests {
     }
 
     #[test]
-    fn only_allowed_tests_run() {
+    fn tests_run_only_if_allowed_and_must_show_the_change() {
+        let root = std::env::temp_dir().join(format!("datapuzz-tests-{}", std::process::id()));
+        let dir = root.join("p");
+        fs::create_dir_all(&dir).unwrap();
         let piece = |name: &str, command: &str| {
             let text = format!(
                 "---\nby: a\nintent: finding\nconfidence: low\n---\nx\n## Basis\n- test: `{command}`\n"
             );
-            Piece::parse(name, &text).unwrap()
+            fs::write(dir.join(format!("{name}.puzz.md")), text).unwrap();
         };
-        let pieces = [piece("good", "exit 0"), piece("bad", "echo why && exit 3"), piece("other", "exit 0 ")];
-        let allowed = ["exit 0".to_string(), "echo why && exit 3".to_string()];
-        let (failed, skipped) = run_tests(pieces.iter(), &allowed, Path::new("."));
-        assert!(failed.len() == 1 && failed[0].0 == "bad" && failed[0].1.contains("why"), "{failed:?}");
-        assert_eq!(skipped, [("other".to_string(), "exit 0 ".to_string())]);
-        assert_eq!(run_tests(pieces.iter(), &[], Path::new(".")).1.len(), 3);
+        fs::write(root.join("a.txt"), "old").unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+        git(&root, &["add", "."]).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+        git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
+        fs::write(root.join("a.txt"), "new").unwrap();
+        // The change shows only through a script that does not name the changed file.
+        let (script, real) = if cfg!(windows) {
+            ("@findstr new a.txt >nul", r"call .\check.cmd")
+        } else {
+            ("grep -q new a.txt", "sh check.cmd")
+        };
+        fs::write(root.join("check.cmd"), script).unwrap();
+        piece("real", real);
+        piece("empty", "exit 0");
+        piece("bad", "echo why && exit 3");
+        piece("other", "exit 0 ");
+        let run = vec![real.into(), "exit 0".into(), "echo why && exit 3".into()];
+        let mut rules = Rules { run, tested: true, ..Rules::default() };
+        let names = |a: &Audit, part: &str| {
+            let list = a.puzzle.problems.iter().filter(|(_, t)| t.contains(part));
+            list.map(|(n, _)| n.clone()).collect::<Vec<_>>()
+        };
+        let a = audit(&dir, Some(&root), &rules).unwrap();
+        assert_eq!(a.skipped, [("other".to_string(), "exit 0 ".to_string())]);
+        assert_eq!(names(&a, "failed: why"), ["bad"]);
+        assert_eq!(names(&a, "no passing test"), ["bad", "other"]);
+        rules.before = Some("HEAD".into());
+        let a = audit(&dir, Some(&root), &rules).unwrap();
+        assert_eq!(a.weak, [("empty".to_string(), "exit 0".to_string())]);
+        assert_eq!(names(&a, "no passing test"), ["bad", "empty", "other"]);
+        rules.before = Some("no-such".into());
+        assert!(audit(&dir, Some(&root), &rules).is_err());
+        assert_eq!(audit(&dir, Some(&root), &Rules::default()).unwrap().skipped.len(), 4);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

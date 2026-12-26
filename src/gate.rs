@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use crate::audit::{git, hidden_text, mentions, shell};
 use crate::piece::EXTENSION;
 use crate::puzzle::Puzzle;
+use crate::record;
 use crate::sign;
 
 /// Path from the project folder with `/` -> content. An empty folder ends in `/`.
@@ -48,6 +49,19 @@ fn read_all(dir: &Path, path: &str, out: &mut Files, links: &mut Vec<String>) ->
     Ok(())
 }
 
+/// The full path. On Windows the temporary folder can have a short name such as `ABCDEF~1`, which
+/// some agents refuse to write to.
+fn long(path: &Path) -> PathBuf {
+    let Ok(full) = fs::canonicalize(path) else {
+        return path.into();
+    };
+    // Other programs do not know this prefix.
+    full.to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .filter(|p| !p.starts_with("UNC"))
+        .map_or(full.clone(), Into::into)
+}
+
 /// The paths that git ignores by the rules of the real project, which the agent cannot change.
 fn ignored(root: &Path, paths: &[&String]) -> Result<BTreeSet<String>> {
     let mut child = Command::new("git")
@@ -74,7 +88,7 @@ fn ignored(root: &Path, paths: &[&String]) -> Result<BTreeSet<String>> {
 
 /// Runs `command` as `author` in a copy of the project at `root`. `dir` is the puzzle folder, from
 /// `root`. The agent must write a piece, and its changes come back only if every rule is kept.
-/// With `key`, its pieces are signed here, so that the agent never needs the key.
+/// Then the pieces go into the record. With `key`, its pieces are signed here, so that the agent never needs the key.
 pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &str) -> Result<Outcome> {
     if git(root, &["rev-parse", "--show-prefix"])?.iter().any(|p| !p.trim().is_empty()) {
         bail!("start in the top folder of the git repository");
@@ -86,7 +100,7 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
     }
 
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let copy = std::env::temp_dir().join(format!("datapuzz-run-{}-{time}", std::process::id()));
+    let copy = long(&std::env::temp_dir()).join(format!("datapuzz-run-{}-{time}", std::process::id()));
     fs::create_dir(&copy)?;
     let mut before = Files::new();
     for path in git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])? {
@@ -105,7 +119,11 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         ["-c", "user.name=datapuzz", "-c", "user.email=datapuzz@localhost", "-c", "commit.gpgsign=false"];
     git(&copy, &[&who[..], &["commit", "-q", "--allow-empty", "--no-verify", "-m", "start"]].concat())?;
 
-    let status = shell(command).current_dir(&copy).status().context("cannot start the agent")?;
+    let status = shell(command)
+        .current_dir(&copy)
+        .env("DATAPUZZ_COPY", &copy)
+        .status()
+        .context("cannot start the agent")?;
     let mut problems = Vec::new();
     if !status.success() {
         problems.push(format!("the agent failed ({status})"));
@@ -182,6 +200,7 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
             sign::sign(key, &root.join(path))?;
         }
     }
+    record::seal(&root.join(&dir), Some(root))?;
     let done = changed.into_iter().cloned().collect();
     // The work is safe by now, so a file that is still open does not matter.
     let _ = fs::remove_dir_all(&copy);
@@ -258,6 +277,8 @@ mod tests {
             Outcome::Rejected(p, _) => panic!("{p:?}"),
         }
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "2");
+        assert!(record::Record::load(&root.join("puzzle")).unwrap().of("q").is_some());
+        bad(&[(q, &piece("ann", "changed later"))], "", "was changed after it was recorded");
         assert!(root.join(q).exists() && !root.join("x.tmp").exists());
         fs::remove_dir_all(&root).unwrap();
     }
