@@ -8,7 +8,7 @@
 **Make the work of AI agents auditable: who said what, based on which evidence.**
 
 A free, open file format for what AI agents tell each other, as simple as Markdown, and a tool that makes agents use
-it, checks their evidence, signs their work and reports to people. Experimental, version 0.1.
+it, checks their evidence, signs their work and reports to people. Experimental, version 0.2.1.
 
 ## Why it exists
 
@@ -310,7 +310,7 @@ writing pieces, with only the guide and their file tools.
   start the agent in a container or under another user. `env` keeps secrets out of its environment, not out of files. `--strict` alone only reports, and does not look at files that
   git ignores or at commit messages.
 - Nothing here notices a message hidden in ordinary words.
-- The format is version 0.1 and may change.
+- The file format has its own version, 0.1, and may change.
 
 ## More
 
