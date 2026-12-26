@@ -108,10 +108,10 @@ missing  the lead must write a result
 ### Make it mandatory
 
 ```
-datapuzz run code_reader "claude -p 'You are code_reader. Read puzzle/README.md and work on the goal.'" --key reader.key
+datapuzz run code_reader "python my_agent.py" --key reader.key
 ```
 
-This starts any agent in a private copy of the project, without the git history. When it ends, its work is taken over
+The command can start any agent. It runs in a private copy of the project, without the git history. When it ends, its work is taken over
 only if
 
 - it wrote at least one piece, without mistakes and under its own name;
