@@ -8,7 +8,7 @@
 **Make the work of AI agents auditable: who said what, based on which evidence.**
 
 A free, open file format for what AI agents tell each other, as simple as Markdown, and a tool that makes agents use
-it, checks their evidence, signs their work and reports to people. Experimental, version 0.2.2.
+it, checks their evidence, signs their work and reports to people. Experimental, version 0.2.3.
 
 ## Why it exists
 
@@ -212,7 +212,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - uses: furkankirmaci/datapuzz@v0.2.2
+      - uses: furkankirmaci/datapuzz@v0.2.3
         with:
           folder: puzzle
 ```
