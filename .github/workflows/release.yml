@@ -1,0 +1,56 @@
+# A tag such as v0.2.0 builds the programs and puts them on the releases page.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must be the version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add "$TARGET"
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target "$TARGET"
+      - name: Pack
+        run: |
+          mkdir out
+          cp LICENSE README.md GUIDE.md target/"$TARGET"/release/datapuzz* out/
+          rm -f out/*.d out/*.pdb
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd out && 7z a "../datapuzz-$TARGET.zip" .)
+          else
+            tar -czf "datapuzz-$TARGET.tar.gz" -C out .
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: datapuzz-${{ matrix.target }}.*
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum datapuzz-* > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes datapuzz-* SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

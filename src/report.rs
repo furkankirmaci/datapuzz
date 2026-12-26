@@ -159,6 +159,8 @@ pub fn report(audit: &Audit) -> String {
     faults.extend(audit.unseen.iter().map(|u| format!("unseen: {}", safe(u))));
     faults.extend(gaps.iter().map(|g| format!("open: {}", safe(&g.to_string()))));
     list(&mut out, "Problems and open points", &faults);
+    let notes: Vec<_> = audit.notes.iter().map(|n| safe(n)).collect();
+    list(&mut out, "Good to know", &notes);
     out += "\nA quote shows that a text exists, and a test shows what it tests. Neither shows that a conclusion is right.\n";
     out
 }

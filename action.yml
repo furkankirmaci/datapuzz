@@ -1,0 +1,58 @@
+name: datapuzz check
+description: Fail if AI agents changed files that no piece names, or if their evidence does not hold
+branding:
+  icon: check-square
+  color: red
+inputs:
+  folder:
+    description: The puzzle folder
+    default: puzzle
+  root:
+    description: The folder that quoted paths start from, with datapuzz.json
+    default: .
+  strict:
+    description: Also look for hidden text, and for changed files that no piece names
+    default: "true"
+  since:
+    description: The git revision to compare with. By default the target branch in a pull request, and HEAD otherwise
+    default: ""
+  tests:
+    description: Run the tests that datapuzz.json allows
+    default: "false"
+  signers:
+    description: File with the public keys, if every piece must be signed. Better set it in datapuzz.json
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install datapuzz
+      shell: bash
+      # Not in the checked project, whose settings for cargo must not count here.
+      working-directory: ${{ github.action_path }}
+      run: cargo install --locked --quiet --path . --root "$RUNNER_TEMP/datapuzz"
+    - name: Check the puzzle
+      shell: bash
+      env:
+        FOLDER: ${{ inputs.folder }}
+        ROOT: ${{ inputs.root }}
+        STRICT: ${{ inputs.strict }}
+        SINCE: ${{ inputs.since }}
+        TESTS: ${{ inputs.tests }}
+        SIGNERS: ${{ inputs.signers }}
+        PULL_REQUEST: ${{ github.event.pull_request.number }}
+      run: |
+        args=("--root=$ROOT" "--report=$GITHUB_STEP_SUMMARY")
+        if [ "$STRICT" = true ]; then
+          if [ -z "$SINCE" ] && [ -n "$PULL_REQUEST" ]; then
+            # The checked commit is a merge, and its first parent is the target branch.
+            if ! git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
+              echo "::error::Give actions/checkout 'fetch-depth: 2' and no 'ref', or set 'since'"
+              exit 1
+            fi
+            SINCE=$(git rev-parse 'HEAD^1')
+          fi
+          args+=(--strict "--since=${SINCE:-HEAD}")
+        fi
+        if [ "$TESTS" = true ]; then args+=(--tests); fi
+        if [ -n "$SIGNERS" ]; then args+=("--signers=$SIGNERS"); fi
+        "$RUNNER_TEMP/datapuzz/bin/datapuzz" check "${args[@]}" -- "$FOLDER"

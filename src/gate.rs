@@ -5,12 +5,12 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
-use crate::audit::{git, hidden_text, mentions, shell};
+use crate::audit::{git, hidden_text, is_private_key, mentions, private_dir, shell};
 use crate::piece::EXTENSION;
+use crate::policy::Policy;
 use crate::puzzle::Puzzle;
 use crate::record;
 use crate::sign;
@@ -62,6 +62,34 @@ fn long(path: &Path) -> PathBuf {
         .map_or(full.clone(), Into::into)
 }
 
+/// A folder that is removed again, whatever happens.
+struct Temporary(PathBuf);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether a path could reach the repository of git itself, or another file than it seems to.
+fn is_trick(path: &str) -> bool {
+    path.trim_end_matches('/').split('/').any(|part| {
+        // Windows ignores dots and spaces at the end, `:` names a stream, and `~1` is a short name.
+        let short = || part.split('~').skip(1).any(|p| p.starts_with(|c: char| c.is_ascii_digit()));
+        let odd = cfg!(windows) && (part.ends_with(['.', ' ']) || part.contains([':', '\\']) || short());
+        part.eq_ignore_ascii_case(".git") || odd
+    })
+}
+
+/// Whether the path, or a folder on the way to it, is a link.
+fn has_link(root: &Path, path: &str) -> bool {
+    let mut full = root.to_path_buf();
+    path.trim_end_matches('/').split('/').any(|part| {
+        full.push(part);
+        fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink())
+    })
+}
+
 /// The paths that git ignores by the rules of the real project, which the agent cannot change.
 fn ignored(root: &Path, paths: &[&String]) -> Result<BTreeSet<String>> {
     let mut child = Command::new("git")
@@ -99,13 +127,19 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         bail!("there is no folder {dir}");
     }
 
-    let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let copy = long(&std::env::temp_dir()).join(format!("datapuzz-run-{}-{time}", std::process::id()));
-    fs::create_dir(&copy)?;
+    // From the real project, before the agent starts.
+    let policy = Policy::load(root)?;
+    let paths = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+    if let Some(path) = paths.iter().find(|p| is_private_key(&root.join(p))) {
+        bail!("{path} is a private key, and the agent would get it. Move it out of the project");
+    }
+    let real = fs::canonicalize(root)?;
+    let copy = long(&private_dir("run")?);
     let mut before = Files::new();
-    for path in git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])? {
+    for path in paths {
         let from = root.join(&path);
-        if from.is_file() {
+        // A link to a place outside would show the agent more than the project.
+        if from.is_file() && fs::canonicalize(&from)?.starts_with(&real) {
             let to = copy.join(&path);
             fs::create_dir_all(to.parent().unwrap_or(&copy))?;
             fs::copy(&from, &to)?;
@@ -119,14 +153,18 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         ["-c", "user.name=datapuzz", "-c", "user.email=datapuzz@localhost", "-c", "commit.gpgsign=false"];
     git(&copy, &[&who[..], &["commit", "-q", "--allow-empty", "--no-verify", "-m", "start"]].concat())?;
 
-    let status = shell(command)
-        .current_dir(&copy)
-        .env("DATAPUZZ_COPY", &copy)
-        .status()
-        .context("cannot start the agent")?;
+    let mut agent = shell(command);
+    policy.limit(&mut agent);
+    agent.current_dir(&copy).env("DATAPUZZ_COPY", &copy);
+    if policy.timeout.is_some() {
+        agent.stdin(Stdio::null());
+    }
     let mut problems = Vec::new();
-    if !status.success() {
-        problems.push(format!("the agent failed ({status})"));
+    match policy.wait(&mut agent.spawn().context("cannot start the agent")?)? {
+        None => problems
+            .push(format!("the agent was stopped after {} seconds", policy.timeout.unwrap_or_default())),
+        Some(status) if !status.success() => problems.push(format!("the agent failed ({status})")),
+        Some(_) => {}
     }
 
     let (mut after, mut links) = (Files::new(), Vec::new());
@@ -139,7 +177,30 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
     let is_new = |p: &&&String| before.contains_key(**p) || !dropped.contains(**p);
     let changed: Vec<&String> = changed.iter().filter(is_new).copied().collect();
 
-    let puzzle = Puzzle::load(&copy.join(&dir), Some(&copy))?;
+    for path in &changed {
+        if is_trick(path) && !before.contains_key(*path) {
+            problems.push(format!("{path}: this name is not allowed"));
+        } else if has_link(root, path) {
+            problems.push(format!("{path}: is behind a link in the project"));
+        }
+    }
+    if !problems.is_empty() {
+        return Ok(Outcome::Rejected(problems, copy));
+    }
+
+    // A program that the agent left behind can still write to its copy, but not to this one.
+    let checked = Temporary(private_dir("checked")?);
+    for (path, content) in &after {
+        let to = checked.0.join(path);
+        if path.ends_with('/') {
+            fs::create_dir_all(&to)?;
+        } else {
+            fs::create_dir_all(to.parent().unwrap_or(&checked.0))?;
+            fs::write(&to, content)?;
+        }
+    }
+    fs::create_dir_all(checked.0.join(&dir))?;
+    let puzzle = Puzzle::load(&checked.0.join(&dir), Some(&checked.0))?;
     let (mut said, mut own) = (String::new(), Vec::new());
     for path in &changed {
         let Some(file) = path.strip_prefix(&dir) else {
@@ -170,7 +231,12 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         problems.push(format!("{author} wrote no piece"));
     }
     for path in changed.iter().filter(|p| !p.starts_with(&dir)) {
-        if !mentions(&said, path.trim_end_matches('/')) {
+        if policy.protects(path) {
+            problems.push(format!("{path}: is protected. Only a person may change it"));
+        } else if !policy.allows(author, path) {
+            problems.push(format!("{path}: {author} may not change this, by the rules in datapuzz.json"));
+        }
+        if !policy.ignores(path) && !mentions(&said, path.trim_end_matches('/')) {
             problems.push(format!("{path}: no new piece names this change"));
         }
     }
@@ -280,6 +346,70 @@ mod tests {
         assert!(record::Record::load(&root.join("puzzle")).unwrap().of("q").is_some());
         bad(&[(q, &piece("ann", "changed later"))], "", "was changed after it was recorded");
         assert!(root.join(q).exists() && !root.join("x.tmp").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn rejected(root: &Path, files: &[(&str, &str)], extra: &str, part: &str) {
+        match agent(root, files, extra) {
+            Outcome::Rejected(p, _) => assert!(p.iter().any(|p| p.contains(part)), "{part}: {p:?}"),
+            Outcome::Accepted(files) => panic!("{part}: accepted {files:?}"),
+        }
+    }
+
+    #[test]
+    fn the_policy_limits_agents() {
+        let root = project("policy");
+        let policy =
+            r#"{"agents": {"ann": ["src/", "*.lock"]}, "ignore": ["*.lock"], "timeout": 20, "env": []}"#;
+        fs::write(root.join("datapuzz.json"), policy).unwrap();
+        let q = "puzzle/q.puzz.md";
+        let mine = piece("ann", "I changed a.txt, src/a, datapuzz.json, .claude/settings.json and AGENTS.md");
+        rejected(&root, &[(q, &mine), ("a.txt", "2")], "", "a.txt: ann may not");
+        for path in ["datapuzz.json", ".claude/settings.json", "AGENTS.md"] {
+            rejected(&root, &[(q, &mine), (path, "{}")], "", "is protected");
+        }
+        // CARGO is set while tests run.
+        let has = if cfg!(windows) { " && if defined CARGO exit 7" } else { " && test -z \"$CARGO\"" };
+        match agent(&root, &[(q, &mine), ("src/a", "2"), ("x.lock", "2")], has) {
+            Outcome::Accepted(files) => assert_eq!(files, [q, "src/a", "x.lock"]),
+            Outcome::Rejected(p, _) => panic!("{p:?}"),
+        }
+        fs::write(root.join("datapuzz.json"), r#"{"timeout": 1}"#).unwrap();
+        let slow = if cfg!(windows) { " && ping -n 30 127.0.0.1 >nul" } else { " && sleep 30" };
+        let start = std::time::Instant::now();
+        rejected(&root, &[("puzzle/r.puzz.md", &piece("ann", "x"))], slow, "stopped after 1 seconds");
+        assert!(start.elapsed().as_secs() < 20);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn keys_and_git_itself_are_out_of_reach() {
+        let root = project("reach");
+        let mine = piece("ann", "I made sub/.GIT/config");
+        rejected(&root, &[("puzzle/q.puzz.md", &mine), ("sub/.GIT/config", "x")], "", "name is not allowed");
+        for path in [".GIT/hooks/x", "a/.git", "a/.Git/"] {
+            assert!(is_trick(path), "{path}");
+        }
+        for path in [".gitignore", ".github/x", "a.git/x"] {
+            assert!(!is_trick(path), "{path}");
+        }
+        assert_eq!(is_trick("GIT~1/hooks/x") && is_trick(".git./x") && is_trick("a:b"), cfg!(windows));
+        #[cfg(unix)]
+        {
+            let outside = root.with_extension("outside");
+            fs::write(&outside, "secret").unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+            let mine = piece("ann", "I changed link");
+            let files = [("puzzle/q.puzz.md", mine.as_str())];
+            rejected(&root, &files, " && test -e link", "the agent failed");
+            rejected(&root, &[files[0], ("link", "2")], "", "behind a link");
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "secret");
+            fs::remove_file(&outside).unwrap();
+            fs::remove_file(root.join("link")).unwrap();
+        }
+        sign::new_key("ann", &root.join("ann.key")).unwrap();
+        let error = run(&root, "puzzle", "ann", None, "exit 0").unwrap_err();
+        assert!(error.to_string().contains("private key"), "{error}");
         fs::remove_dir_all(&root).unwrap();
     }
 

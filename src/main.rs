@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
@@ -14,6 +15,7 @@ use datapuzz::piece::Rel;
 use datapuzz::puzzle::Puzzle;
 use datapuzz::sign::{self, Signers};
 use datapuzz::{record, report};
+use serde_json::{Value, json};
 
 /// Objects that AI agents share as Markdown files, and that fit together like a puzzle.
 #[derive(Parser)]
@@ -31,6 +33,9 @@ struct RuleArgs {
     /// Run this command if a piece names it as a test. Must match word for word. Can be repeated
     #[arg(long, value_name = "COMMAND")]
     run: Vec<String>,
+    /// Run the tests that datapuzz.json allows. Only for projects that you trust
+    #[arg(long)]
+    tests: bool,
     /// Require that a test which passed backs every claim
     #[arg(long)]
     tested: bool,
@@ -58,7 +63,8 @@ impl RuleArgs {
             }
         };
         let since = self.strict.then_some(self.since);
-        let rules = Rules { run: self.run, tested: self.tested, before: self.before, signers, since };
+        let Self { run, tests, tested, before, .. } = self;
+        let rules = Rules { run, tests, tested, before, signers, since };
         audit::audit(dir, self.root.as_deref(), &rules)
     }
 }
@@ -85,6 +91,12 @@ enum Command {
         /// First wait up to this many seconds for a file in the folder to change
         #[arg(long, default_value_t = 0)]
         wait: u64,
+        /// Print the outcome as JSON, for other programs
+        #[arg(long, conflicts_with = "hook")]
+        json: bool,
+        /// Also add the report for people to the end of this file
+        #[arg(long, value_name = "FILE")]
+        report: Option<PathBuf>,
         /// For hooks: say nothing if all is well. Otherwise explain on standard error and exit with 2
         #[arg(long)]
         hook: bool,
@@ -195,12 +207,18 @@ fn main() -> Result<ExitCode> {
                 println!("Created {}. Tell your agents to read it.", guide.display());
             }
         }
-        Command::Check { dir, rules, review, wait, hook } => {
+        Command::Check { dir, rules, review, wait, json, report, hook } => {
             let (before, end) = (snapshot(&dir)?, Instant::now() + Duration::from_secs(wait));
             while Instant::now() < end && snapshot(&dir)? == before {
                 std::thread::sleep(Duration::from_millis(500));
             }
-            let Audit { puzzle, unseen, skipped, weak, .. } = rules.audit(&dir)?;
+            let audit = rules.audit(&dir)?;
+            if let Some(path) = report {
+                let file = fs::OpenOptions::new().append(true).create(true).open(&path);
+                let mut file = file.with_context(|| format!("cannot open {}", path.display()))?;
+                file.write_all(report::report(&audit).as_bytes())?;
+            }
+            let Audit { puzzle, unseen, skipped, weak, notes, .. } = audit;
             if hook {
                 if puzzle.problems.is_empty() && unseen.is_empty() {
                     return Ok(ExitCode::SUCCESS);
@@ -214,10 +232,31 @@ fn main() -> Result<ExitCode> {
                 );
                 return Ok(ExitCode::from(2));
             }
+            let gaps = puzzle.gaps(review);
+            let failed = !puzzle.problems.is_empty() || !unseen.is_empty();
+            if json {
+                let pairs = |list: &[(String, String)], key: &str| -> Vec<Value> {
+                    list.iter().map(|(name, what)| json!({"piece": name, key: what})).collect()
+                };
+                let out = json!({
+                    "ok": !failed,
+                    "complete": !failed && gaps.is_empty(),
+                    "mistakes": pairs(&puzzle.problems, "problem"),
+                    "missing": gaps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    "unseen": unseen,
+                    "not_run": pairs(&skipped, "command"),
+                    "weak": pairs(&weak, "command"),
+                    "dated": pairs(&puzzle.dated, "what"),
+                    "notes": notes,
+                    "pieces": puzzle.pieces.len(),
+                    "quotes": puzzle.quotes,
+                });
+                println!("{out:#}");
+                return Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS });
+            }
             for (name, problem) in &puzzle.problems {
                 println!("mistake  {name}: {problem}");
             }
-            let gaps = puzzle.gaps(review);
             for gap in &gaps {
                 println!("missing  {gap}");
             }
@@ -233,8 +272,11 @@ fn main() -> Result<ExitCode> {
             for (name, what) in puzzle.dated.iter().collect::<BTreeSet<_>>() {
                 println!("dated    {name} {what}");
             }
+            for note in &notes {
+                println!("note     {note}");
+            }
             println!("{} quotes found in their files", puzzle.quotes);
-            if !puzzle.problems.is_empty() || !unseen.is_empty() {
+            if failed {
                 return Ok(ExitCode::FAILURE);
             }
             if gaps.is_empty() {
@@ -275,6 +317,9 @@ fn main() -> Result<ExitCode> {
                     for target in p.targets(rel) {
                         println!("{word} {target}");
                     }
+                }
+                for (key, value) in &p.extra {
+                    println!("{key}: {value}");
                 }
                 if !p.text.is_empty() {
                     println!("{}", p.text);

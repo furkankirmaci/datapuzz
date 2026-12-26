@@ -32,8 +32,13 @@ const SETUP: &str = "Record all work in this folder. `datapuzz init` set this up
 pub(crate) fn is_setup(piece: &Piece) -> bool {
     let list = piece.text.strip_prefix(SETUP).and_then(|t| t.strip_suffix('.'));
     let known = ["`.claude/settings.json`", "`AGENTS.md`", "`CLAUDE.md`"];
-    let bare =
-        piece.basis.is_empty() && piece.needs.is_empty() && piece.body.is_empty() && piece.links.is_empty();
+    let bare = piece.basis.is_empty()
+        && piece.needs.is_empty()
+        && piece.body.is_empty()
+        && piece.links.is_empty()
+        && piece.extra.is_empty()
+        && piece.shape.is_none()
+        && piece.confidence.is_none();
     piece.name == "setup" && bare && list.is_some_and(|l| l.split(", ").all(|n| known.contains(&n)))
 }
 
@@ -119,7 +124,8 @@ pub fn enforce(root: &Path, dir: &str) -> Result<(Vec<String>, Option<String>)> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audit::unseen;
+    use crate::audit::changes;
+    use crate::policy::Policy;
 
     #[test]
     fn settings_are_kept() {
@@ -145,7 +151,8 @@ mod tests {
         let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
         git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
         assert_eq!(enforce(&root, "puzzle").unwrap().1, None);
-        assert_eq!(unseen(&root.join("puzzle"), &root, "HEAD").unwrap(), [""; 0]);
+        let found = changes(&root.join("puzzle"), &root, "HEAD", &Policy::default()).unwrap();
+        assert_eq!(found.0, [""; 0]);
         let setup = fs::read_to_string(root.join("puzzle/setup.puzz.md")).unwrap();
         assert!(is_setup(&Piece::parse("setup", &setup).unwrap()));
         assert!(!is_setup(&Piece::parse("setup", &(setup + "psst")).unwrap()));

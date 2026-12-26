@@ -3,15 +3,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::piece::{Basis, EXTENSION, Intent, Rel};
+use crate::policy::{self, Policy};
 use crate::puzzle::Puzzle;
 use crate::record;
-use crate::sign::Signers;
+use crate::sign::{KEY_LABEL, Signers};
 
 /// Notes about pieces, as (piece name, what happened).
 pub type Notes = Vec<(String, String)>;
@@ -26,6 +28,8 @@ pub struct Rules {
     /// A test counts only if it fails in this git revision.
     pub before: Option<String>,
     pub signers: Option<Signers>,
+    /// Run the tests that the policy allows, too.
+    pub tests: bool,
     /// Look for hidden text, and for changes since this git revision that no piece names.
     pub since: Option<String>,
 }
@@ -41,6 +45,8 @@ pub struct Audit {
     /// Tests that also pass in the revision before the change.
     pub weak: Notes,
     pub signatures: bool,
+    /// What a person should know, although it is not wrong.
+    pub notes: Vec<String>,
     pub strict: bool,
 }
 
@@ -51,9 +57,35 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         bail!("no pieces (NAME.puzz.md) in {}. Is it the right folder?", dir.display());
     }
     let base = root.unwrap_or(Path::new("."));
+    // With a revision, the rules are those from before the change. So nobody can loosen them for it.
+    let since = rules.since.as_deref();
+    let policy = match since {
+        Some(since) => {
+            let old = old_file(base, since, policy::FILE)?;
+            let now = fs::read_to_string(base.join(policy::FILE)).unwrap_or_default();
+            if old.as_deref().unwrap_or_default().replace("\r\n", "\n") != now.replace("\r\n", "\n") {
+                out.notes
+                    .push(format!("{} differs from {since}. The rules in {since} were used", policy::FILE));
+            }
+            old.map(|t| Policy::parse(&t)).transpose()?.unwrap_or_default()
+        }
+        None => Policy::load(base)?,
+    };
+    let own_signers = match (&rules.signers, &policy.signers) {
+        (None, Some(file)) => {
+            let text = match since {
+                Some(since) => old_file(base, since, file)?,
+                None => fs::read_to_string(base.join(file)).ok(),
+            };
+            Some(Signers::parse(&text.with_context(|| format!("cannot read the signers file {file}"))?)?)
+        }
+        _ => None,
+    };
     // Before the tests, which can leave files behind.
-    if let Some(since) = &rules.since {
-        out.unseen = unseen(dir, base, since)?;
+    if let Some(since) = since {
+        let (unseen, notes) = changes(dir, base, since, &policy)?;
+        out.unseen = unseen;
+        out.notes.extend(notes);
         out.strict = true;
     }
     let mut tests: Notes = Vec::new();
@@ -63,19 +95,21 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
             _ => None,
         }));
     }
-    let (tests, skipped): (Notes, Notes) = tests.into_iter().partition(|(_, c)| rules.run.contains(c));
+    let (tests, skipped): (Notes, Notes) = tests
+        .into_iter()
+        .partition(|(_, c)| rules.run.contains(c) || (rules.tests && policy.tests.contains(c)));
     out.skipped = skipped;
     let commands: BTreeSet<&String> = tests.iter().map(|(_, c)| c).collect();
     let mut failed = BTreeMap::new();
     for command in commands {
-        match run(command, base) {
+        match run(command, base, &policy) {
             None => drop(out.passed.insert(command.clone())),
             Some(problem) => drop(failed.insert(command, problem)),
         }
     }
     let mut good = out.passed.clone();
     if let Some(before) = &rules.before {
-        let weak = still_passing(&out.passed, base, before)?;
+        let weak = still_passing(&out.passed, base, before, &policy)?;
         good.retain(|c| !weak.contains(c));
         out.weak = tests.iter().filter(|(_, c)| weak.contains(c)).cloned().collect();
     }
@@ -88,7 +122,7 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
             out.puzzle.problems.push((name.clone(), format!("the test `{command}` failed: {problem}")));
         }
     }
-    if let Some(signers) = &rules.signers {
+    if let Some(signers) = rules.signers.as_ref().or(own_signers.as_ref()) {
         let bad = signers.check(dir, out.puzzle.pieces.values());
         out.puzzle.problems.extend(bad);
         out.signatures = true;
@@ -98,7 +132,12 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
 
 /// The tests that also pass in an older revision, and so do not show what changed. Files that a
 /// command names are taken from now, because the test itself is often new.
-fn still_passing(commands: &BTreeSet<String>, root: &Path, revision: &str) -> Result<BTreeSet<String>> {
+fn still_passing(
+    commands: &BTreeSet<String>,
+    root: &Path,
+    revision: &str,
+    policy: &Policy,
+) -> Result<BTreeSet<String>> {
     let commit =
         git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{commit}}")])?;
     let commit = commit.first().context("no such revision")?.trim().to_string();
@@ -120,7 +159,7 @@ fn still_passing(commands: &BTreeSet<String>, root: &Path, revision: &str) -> Re
                 fs::create_dir_all(to.parent().unwrap_or(&base))?;
                 fs::copy(root.join(w), to).map(drop)
             });
-        if copied.is_ok() && run(command, &base).is_none() {
+        if copied.is_ok() && run(command, &base, policy).is_none() {
             weak.insert(command.clone());
         }
         git(root, &["worktree", "remove", "--force", &path])?;
@@ -146,17 +185,63 @@ pub(crate) fn shell(command: &str) -> Command {
     }
 }
 
-fn run(command: &str, root: &Path) -> Option<String> {
-    match shell(command).current_dir(root).stdin(Stdio::null()).output() {
+/// Runs a test, and says what went wrong, if anything.
+fn run(command: &str, root: &Path, policy: &Policy) -> Option<String> {
+    // Into a file, because a program that the test leaves behind would keep a pipe open.
+    let path = match private_dir("output") {
+        Ok(dir) => dir,
+        Err(e) => return Some(e.to_string()),
+    };
+    let start = || -> Result<_> {
+        let file = path.join("output");
+        let out = fs::File::create(&file)?;
+        let mut shell = shell(command);
+        policy.limit(&mut shell);
+        shell.current_dir(root).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+        let status = policy.wait(&mut shell.spawn()?)?;
+        Ok((status, fs::read(file)?))
+    };
+    let result = start();
+    let _ = fs::remove_dir_all(&path);
+    match result {
         Err(e) => Some(e.to_string()),
-        Ok(out) if out.status.success() => None,
-        Ok(out) => {
-            let text = [out.stdout, out.stderr].concat();
+        Ok((None, _)) => Some(format!("stopped after {} seconds", policy.timeout.unwrap_or_default())),
+        Ok((Some(status), _)) if status.success() => None,
+        Ok((Some(status), text)) => {
             let text = String::from_utf8_lossy(&text);
             let last = text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no output");
-            Some(format!("{} ({})", last.trim(), out.status))
+            Some(format!("{} ({status})", last.trim()))
         }
     }
+}
+
+/// A new temporary folder with a name that nobody can guess, and that other users cannot open.
+pub(crate) fn private_dir(what: &str) -> Result<PathBuf> {
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).map_err(|e| anyhow!("no random numbers from the system: {e}"))?;
+    let path = std::env::temp_dir().join(format!("datapuzz-{what}-{:016x}", u64::from_ne_bytes(random)));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&path).with_context(|| format!("cannot create {}", path.display()))?;
+    Ok(path)
+}
+
+/// A file as it was in a git revision, or `None` if it was not there.
+fn old_file(root: &Path, revision: &str, path: &str) -> Result<Option<String>> {
+    let path = path.trim_start_matches("./");
+    if git(root, &["ls-tree", "-z", "--name-only", "--end-of-options", revision, "--", path])?.is_empty() {
+        return Ok(None);
+    }
+    let text = git(root, &["show", "--end-of-options", &format!("{revision}:./{path}")])?;
+    Ok(Some(text.concat()))
+}
+
+pub(crate) fn is_private_key(path: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = fs::File::open(path).and_then(|f| f.take(KEY_LABEL.len() as u64).read_to_end(&mut start));
+    read.is_ok() && start == KEY_LABEL.as_bytes()
 }
 
 fn is_invisible(c: char) -> bool {
@@ -258,8 +343,9 @@ fn find_empty(dir: &Path, path: &str, ignored: &BTreeSet<String>, out: &mut Vec<
 /// Lists what people who read the pieces would miss: hidden text in them, other files in the puzzle
 /// folder, and files and empty folders in the project that are new or changed since the git
 /// revision `since` and that no piece since then names. Files that git ignores are not looked at.
-pub fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
-    let mut out = Vec::new();
+/// The second list has what is allowed, but good to know: protected files, and those that the policy ignores.
+pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut out, mut notes, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     let mut names = BTreeSet::new();
     for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
         names.insert(entry?.file_name().to_string_lossy().into_owned());
@@ -326,17 +412,34 @@ pub fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
                 continue;
             }
         }
-        if !mentions(&said, path.trim_end_matches('/')) {
+        if is_private_key(&full) {
+            out.push(format!(
+                "{path}: is a private key. Move it out of the project, and make a new one if others saw it"
+            ));
+        }
+        if policy.protects(&path) {
+            notes.push(format!("{path}: controls agents or checks, and was changed"));
+        }
+        if policy.ignores(&path) {
+            skipped.push(path);
+        } else if !mentions(&said, path.trim_end_matches('/')) {
             let what = if path.ends_with('/') { "folder" } else { "file" };
             out.push(format!("{path}: no new piece names this new or changed {what}"));
         }
     }
-    Ok(out)
+    if !skipped.is_empty() {
+        notes.push(format!("not checked, because the policy ignores them: {}", skipped.join(", ")));
+    }
+    Ok((out, notes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
+        changes(dir, root, since, &Policy::default()).map(|c| c.0)
+    }
 
     #[test]
     fn hidden_text_is_found() {
@@ -406,6 +509,49 @@ mod tests {
         rules.before = Some("no-such".into());
         assert!(audit(&dir, Some(&root), &rules).is_err());
         assert_eq!(audit(&dir, Some(&root), &Rules::default()).unwrap().skipped.len(), 4);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn nobody_can_loosen_the_policy_for_their_own_change() {
+        let root = std::env::temp_dir().join(format!("datapuzz-policy-{}", std::process::id()));
+        let dir = root.join("p");
+        fs::create_dir_all(&dir).unwrap();
+        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+        let commit = || {
+            git(&root, &["add", "."]).unwrap();
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+            git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
+        };
+        write("datapuzz.json", r#"{"ignore": ["*.lock"], "tests": ["exit 0"], "timeout": 1}"#);
+        git(&root, &["init", "-q"]).unwrap();
+        commit();
+        let piece = "---\nby: a\nintent: finding\nconfidence: low\n---\ndatapuzz.json\n## Basis\n";
+        write("p/a.puzz.md", &format!("{piece}- test: `exit 0`\n"));
+        write("datapuzz.json", r#"{"ignore": ["**"]}"#);
+        write("a.lock", "1");
+        write("b.txt", "1");
+        let strict = Rules { since: Some("HEAD".into()), ..Rules::default() };
+        let a = audit(&dir, Some(&root), &strict).unwrap();
+        assert_eq!(a.unseen, ["b.txt: no new piece names this new or changed file"]);
+        assert_eq!(a.notes.len(), 3, "{:?}", a.notes);
+        assert_eq!((a.skipped.len(), a.passed.len()), (1, 0), "tests need a yes from the person");
+        let tests = Rules { tests: true, ..strict };
+        assert_eq!(audit(&dir, Some(&root), &tests).unwrap().passed.len(), 1);
+
+        // A policy that asks for signatures, and a test that never ends.
+        let slow = if cfg!(windows) { "ping -n 30 127.0.0.1" } else { "sleep 30" };
+        let policy = serde_json::json!({"signers": "keys.txt", "tests": [slow], "timeout": 1});
+        write("datapuzz.json", &policy.to_string());
+        write("keys.txt", "");
+        write("p/a.puzz.md", &format!("{piece}- test: `{slow}`\n"));
+        commit();
+        write("keys.txt", "broken");
+        let a = audit(&dir, Some(&root), &tests).unwrap();
+        let has = |part: &str| a.puzzle.problems.iter().any(|(_, p)| p.contains(part));
+        assert!(has("no key for its author") && has("stopped after 1 seconds"), "{:?}", a.puzzle.problems);
+        crate::sign::new_key("a", &root.join("a.key")).unwrap();
+        assert!(unseen(&dir, &root, "HEAD").unwrap().iter().any(|u| u.contains("is a private key")));
         fs::remove_dir_all(&root).unwrap();
     }
 

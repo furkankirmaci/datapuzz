@@ -127,8 +127,9 @@ fn main() -> anyhow::Result<()> {
 
 ## Check it
 
-The optional `datapuzz` command finds mistakes and tells agents what is missing. It needs
-[Rust](https://rustup.rs) 1.89 or later:
+The optional `datapuzz` command finds mistakes and tells agents what is missing. Download it for Linux, Windows or macOS
+from the [releases](https://github.com/furkankirmaci/datapuzz/releases), or build it with [Rust](https://rustup.rs) 1.89
+or later:
 
 ```
 cargo install --git https://github.com/furkankirmaci/datapuzz
@@ -172,7 +173,7 @@ An agent with full access could remove these hooks or commit with `--no-verify`.
 start the agent through `datapuzz run`:
 
 ```
-datapuzz run code_reader "python my_agent.py" --key reader.key
+datapuzz run code_reader "python my_agent.py" --key ../reader.key
 ```
 
 The command can start any agent. It runs in a private copy of the project, without the git history. When it ends, its
@@ -180,20 +181,78 @@ work is taken over only if
 
 - it wrote at least one piece, without mistakes and under its own name;
 - its new pieces name every file and folder that it created, changed or deleted;
-- nothing is hidden in the pieces, and it did not touch the pieces of others.
+- nothing is hidden in the pieces, and it did not touch the pieces of others;
+- it did not touch the files that control agents and checks, or whatever else [your rules](#set-your-own-rules) protect.
 
 Otherwise nothing is taken over, and you see why. Accepted pieces go into the record. With `--key` the pieces are signed after these checks, so the agent
-never needs the key. Start it in the top folder of a git repository.
+never needs the key. Keep keys outside the project: `run` does not start if the agent would get one. Start it in the top folder of a git repository.
 
 [container/](container) has a ready setup for Docker. The agent sees only the copy of the project, and reaches only the
 addresses in `allowed-hosts`:
 
 ```
-datapuzz run code_reader "docker compose -f /full/path/to/container/compose.yml run --rm -T agent claude -p \"Work on the goal in puzzle\" --permission-mode acceptEdits" --key reader.key
+datapuzz run code_reader "docker compose -f /full/path/to/container/compose.yml run --rm -T agent claude -p \"Work on the goal in puzzle\" --permission-mode acceptEdits" --key ../reader.key
 ```
 
-The second way is a required check in CI: `datapuzz check puzzle --strict --since origin/main` fails if no new piece names a
-change. Protect the main branch, so that nobody can go around it.
+The second way is a required check on the server, where the agent cannot remove it.
+
+### Use it on GitHub
+
+Put this into `.github/workflows/datapuzz.yml`:
+
+```yaml
+name: datapuzz
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: furkankirmaci/datapuzz@v0.2.0
+        with:
+          folder: puzzle
+```
+
+A pull request then fails if a changed file is named in no new piece, or if a piece has mistakes. The report for people
+is on the summary page of the run. Make the check required for the main branch, so that nobody can go around it, and let
+a person approve changes in `.github/`. [action.yml](action.yml) lists the other inputs, such as `tests`. In other CI
+systems, run `datapuzz check puzzle --strict --since origin/main`.
+
+### Set your own rules
+
+All of this is optional. Put `datapuzz.json` into the top folder of the project, with only the lines you need:
+
+```json
+{
+  "ignore": ["**/*.lock", "dist/"],
+  "agents": { "code_reader": [], "fixer": ["src/", "tests/"], "*": ["docs/"] },
+  "protect": [".github/", "**/AGENTS.md", "migrations/"],
+  "tests": ["python -m pytest tests/test_cart.py"],
+  "signers": "signers.txt",
+  "env": ["ANTHROPIC_API_KEY"],
+  "timeout": 900
+}
+```
+
+| Key | |
+|---|---|
+| `ignore` | Changed files that no piece has to name |
+| `agents` | What each author may change through `datapuzz run`, besides its pieces. `*` is everybody else |
+| `protect` | What no agent may change through `datapuzz run`. Without it: `.claude/`, `.github/`, `.githooks/`, `AGENTS.md` and `CLAUDE.md`. `datapuzz.json` and the signers file are always protected |
+| `tests` | Tests that `check --tests` runs. Without `--tests` none of them runs, because the project may be from a stranger |
+| `signers` | The file with the public keys. Every piece then needs a signature |
+| `env` | The only environment variables that agents and tests get, besides basic ones such as `PATH`. Without it they get all, with every secret in them |
+| `timeout` | Seconds after which an agent or a test is stopped |
+
+`*` stands for anything within one folder, `**` also for folders, and `dir/` for all in it. With `--strict`, the rules and
+the signers file are taken from the older revision, so nobody can loosen them for their own change. New rules count once
+they are committed or, in a pull request, merged.
+
+Pieces can carry your own header values, such as `x_model: opus` or `x_ticket: 42`. Programs get them from `export`.
 
 ### Audit it
 
@@ -204,12 +263,14 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
 - **`--run COMMAND`** runs a test that a piece names in Basis, such as ``test: `python -m pytest tests/test_cart.py` ``.
   Agents write these commands, so only those you repeat word for word are run. Read them first, and the scripts they
   start. The others are listed as not run.
+- **`--tests`** runs the tests that [your rules](#set-your-own-rules) allow.
 - **`--tested`** requires that a test which passed backs every claim. A decision or result can also rest on claims that
   all have one.
 - **`--before REVISION`** does not count tests that also pass in that revision, so a test that always passes proves
   nothing. Use it when the claims are about a change.
-- **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader reader.key` makes a private key
-  and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign reader.key
+- **`--json`** prints the outcome for programs. **`--report FILE`** also adds the report for people to a file.
+- **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader ../reader.key` makes a private key
+  and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign ../reader.key
   puzzle/fix.puzz.md`. The signatures are standard Ed25519.
 - **`--strict`** reports invisible characters, comments that Markdown does not show, other files in the puzzle folder,
   and new or changed files and empty folders in the project that no new piece names. It needs git. With
@@ -245,7 +306,7 @@ writing pieces, with only the guide and their file tools.
   other's keys or change the signers file, it proves nothing.
 - `datapuzz run` closes the project folder as a hidden channel, not the rest of the computer. An agent that may write
   to other folders or use the network can still talk there, and could read a key. To prevent that, let the command
-  start the agent in a container or under another user. `--strict` alone only reports, and does not look at files that
+  start the agent in a container or under another user. `env` keeps secrets out of its environment, not out of files. `--strict` alone only reports, and does not look at files that
   git ignores or at commit messages.
 - Nothing here notices a message hidden in ordinary words.
 - The format is version 0.1 and may change.

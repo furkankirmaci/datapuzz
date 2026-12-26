@@ -376,6 +376,9 @@ impl Puzzle {
                 "text": p.text, "body": p.typed_body(shape).map_err(|e| e.join("; "))?,
                 "basis": basis, "links": links, "needs": needs,
             });
+            if !p.extra.is_empty() {
+                v["extra"] = json!(p.extra);
+            }
             if p.intent == Intent::Shape {
                 v["body_schema"] = p.body_schema();
             }

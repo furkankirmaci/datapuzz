@@ -1,5 +1,6 @@
 //! One piece: a Markdown file that says what it is, why to believe it, and what it connects to.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::de::DeserializeOwned;
@@ -110,6 +111,8 @@ pub struct Piece {
     pub shape: Option<String>,
     pub confidence: Option<String>,
     pub links: Vec<Link>,
+    /// Header values of the project's own, whose keys start with `x_`.
+    pub extra: BTreeMap<String, String>,
     /// Free Markdown before the first section.
     pub text: String,
     /// The `## field` sections, in order.
@@ -317,7 +320,7 @@ impl Piece {
         };
 
         let (mut by, mut intent, mut shape, mut confidence) = (None, None, None, None);
-        let mut links = Vec::new();
+        let (mut links, mut extra) = (Vec::new(), BTreeMap::new());
         for line in head.lines().filter(|l| !l.trim().is_empty()) {
             let Some((key, value)) = line.split_once(':') else {
                 bad.push(format!("header line '{line}' must be 'key: value'"));
@@ -343,8 +346,13 @@ impl Piece {
                     }
                     confidence = Some(value.to_string());
                 }
+                _ if key.starts_with("x_") && is_name(key) => {
+                    if extra.insert(key.to_string(), value.to_string()).is_some() {
+                        bad.push(format!("header key '{key}' appears twice"));
+                    }
+                }
                 _ => match word::<Rel>(key) {
-                    None => bad.push(format!("unknown header key '{key}'")),
+                    None => bad.push(format!("unknown header key '{key}'. Your own keys must start with x_")),
                     Some(rel) => {
                         let list = value.trim_start_matches('[').trim_end_matches(']');
                         for to in list.split(',').map(str::trim).filter(|t| !t.is_empty()) {
@@ -421,6 +429,7 @@ impl Piece {
             shape,
             confidence,
             links,
+            extra,
             text,
             body,
             basis,
@@ -564,6 +573,13 @@ mod tests {
 
     fn errors(text: &str) -> String {
         Piece::parse("x", text).unwrap_err().join("\n")
+    }
+
+    #[test]
+    fn own_header_keys() {
+        let p = Piece::parse("a", "---\nby: a\nintent: task\nx_model: m: 1\n---\nx\n").unwrap();
+        assert_eq!(p.extra["x_model"], "m: 1");
+        assert!(Piece::parse("a", "---\nby: a\nintent: task\nx_a: 1\nx_a: 2\n---\nx\n").is_err());
     }
 
     #[test]

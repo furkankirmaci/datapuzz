@@ -17,7 +17,8 @@ The file starts with a header: `---`, then lines of `key: value`, then `---`. Th
 | `confidence` | `low`, `medium` or `high`. Anything after the first word is ignored |
 | `based_on`, `answers`, `agrees`, `contradicts`, `replaces` | Piece names, separated by commas. `[` and `]` around the list and the ending `.puzz.md` are ignored |
 
-Empty values count as absent, and other keys are errors. A name in `answers` can be followed by `.` and the name
+Keys that start with `x_` are free for your own use, such as `x_model` or `x_ticket`. They appear at most once and have no
+meaning here. Empty values count as absent, and other keys are errors. A name in `answers` can be followed by `.` and the name
 of a need. Without it, the target must have exactly one need.
 
 The rest is Markdown. A line `## WORD`, where `WORD` has only the characters allowed in names, starts a section,
@@ -99,4 +100,4 @@ since, the quote is *dated*, not wrong.
 ## Export
 
 The JSON has `datapuzz: "0.1"` and `pieces`. A piece has the header values, `text`, `body` typed by its shape,
-`basis`, `links` and `needs`. A shape also has `body_schema`, a JSON Schema for the body of its pieces.
+`basis`, `links` and `needs`, and its `x_` keys in `extra` if it has any. A shape also has `body_schema`, a JSON Schema for the body of its pieces.

@@ -10,7 +10,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::piece::{EXTENSION, Piece};
 
-const KEY_LABEL: &str = "datapuzz-private-key ";
+/// Private keys start with this, so that they are recognized where they must not be.
+pub(crate) const KEY_LABEL: &str = "datapuzz-private-key ";
 
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
