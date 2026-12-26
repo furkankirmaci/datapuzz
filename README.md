@@ -43,48 +43,317 @@ It works with any agent that can read and write files. The checks never call an 
 
 ## Start
 
-### Try it without installing anything
+### Without installing anything
 
 1. Copy [GUIDE.md](GUIDE.md) into your project as `puzzle/README.md`.
-2. Write the goal into `puzzle/goal.puzz.md`:
-
-   ```markdown
-   ---
-   by: lead
-   intent: task
-   ---
-
-   Checkout sometimes returns HTTP 500. Find out why.
-
-   ## Needs
-   - cause: what makes it fail?
-   - fix: what should change?
-   ```
-
+2. Write the goal into `puzzle/goal.puzz.md`, as in [step 2](#2-write-the-goal) below.
 3. Tell each agent: *"You are `code_reader`. Read `puzzle/README.md` and work on the goal."*
 
-Each need is a hole that another agent fills with a piece that `answers` it. This works for sub-agents, for agents of
-different vendors, and for one agent that continues tomorrow.
+Agents can work together like this, but nothing is checked yet. For that you need the `datapuzz` command.
 
-### Check the work
+### Install the command
 
-Download `datapuzz` for Linux, Windows or macOS (Apple silicon) from the
-[releases](https://github.com/furkankirmaci/datapuzz/releases), or build it with [Rust](https://rustup.rs) 1.89 or later:
+Download it for Linux, Windows or macOS (Apple silicon) from the
+[releases](https://github.com/furkankirmaci/datapuzz/releases), unpack it, and put `datapuzz` into a folder of your
+`PATH`. Or build the newest state with [Rust](https://rustup.rs) 1.89 or later:
 
 ```
 cargo install --git https://github.com/furkankirmaci/datapuzz
 ```
 
-Then run it in your project:
+`datapuzz --help` lists all commands, and `datapuzz check --help` the options of one.
 
-```console
-$ datapuzz check puzzle
-mistake  fix: 'src/cart.py' does not contain: return total / count
-missing  anyone must answer goal.cause: what makes it fail?
-missing  lead must write a result
+## Use it, step by step
+
+The example is a small shop. Its checkout sometimes fails, because of this function in `src/cart.py`:
+
+```python
+def average_price(items):
+    return sum(items) / len(items)
 ```
 
-`datapuzz report puzzle` prints the page for people. The [reference](docs/REFERENCE.md) has all commands and options.
+### 1. Set up the project
+
+Run this in the top folder of your git repository:
+
+```console
+$ datapuzz init
+Mandatory from now on, through .claude/settings.json, AGENTS.md, CLAUDE.md, puzzle/setup.puzz.md, the git hook pre-commit.
+Created puzzle/README.md. Tell your agents to read it.
+```
+
+From now on nobody can commit a changed file that no piece names. To try the format without that, use
+`datapuzz init --optional`. Put generated files such as `__pycache__/` into `.gitignore`, or they count as changes.
+
+### 2. Write the goal
+
+A task says what you want. Each line under `Needs` is a question that somebody must answer. Save this as
+`puzzle/goal.puzz.md`:
+
+```markdown
+---
+by: lead
+intent: task
+---
+
+Checkout sometimes returns HTTP 500. Find out why, and fix it.
+
+## Needs
+- cause: what makes it fail?
+- fix: what should change?
+```
+
+`datapuzz check` now shows what is open:
+
+```console
+$ datapuzz check
+missing  anyone must answer goal.cause: what makes it fail?
+missing  anyone must answer goal.fix: what should change?
+missing  lead must write a result
+0 quotes found in their files
+```
+
+### 3. Start the agents
+
+Give each agent a name and the same instruction. With Claude Code, for example:
+
+```
+claude "You are code_reader. Read puzzle/README.md, then find the cause for the goal in puzzle."
+claude "You are fixer. Read puzzle/README.md, then work on what is still missing in puzzle."
+```
+
+They can run one after the other, at the same time, or as sub-agents of one session. Agents of other vendors work the
+same way. Each writes its own files into `puzzle/`. The first one writes `puzzle/empty-cart.puzz.md`:
+
+```markdown
+---
+by: code_reader
+intent: finding
+confidence: high
+answers: goal.cause
+---
+
+`average_price` divides by zero when the cart is empty.
+
+## Basis
+- source src/cart.py: "return sum(items) / len(items)"
+```
+
+The second changes the code, and says so in `puzzle/guard.puzz.md`:
+
+```markdown
+---
+by: fixer
+intent: finding
+confidence: high
+answers: goal.fix
+based_on: empty-cart
+---
+
+I changed `src/cart.py`: `average_price` now returns 0 for an empty cart.
+
+## Basis
+- source src/cart.py: "if items else 0"
+- test: `python -c "from src.cart import average_price; assert average_price([]) == 0"`
+```
+
+### 4. Check the work
+
+Run `datapuzz check` whenever you like. If an agent quotes a line that does not exist, you see it at once:
+
+```console
+$ datapuzz check
+mistake  empty-cart: 'src/cart.py' does not contain: return total / len(items)
+```
+
+| Word | What it means | What to do |
+|---|---|---|
+| `mistake` | A piece is wrong, such as a quote that is not in its file | Its author corrects it. The exit code is 1 |
+| `missing` | An open question, an unsettled objection, or no result yet | Give it to an agent. The exit code stays 0 |
+| `not run` | A piece names a test that nobody allowed | Read the command, then allow it with `--run` |
+| `unseen` | With `--strict`: hidden text, or a changed file that no piece explains | Have it named in a piece, or remove it. The exit code is 1 |
+| `note` | Good to know, such as a changed file with instructions for agents | Look at it |
+| `complete` | Nothing is missing | |
+
+Tests are never run by themselves, because agents write them. Repeat a command word for word to allow it:
+
+```
+datapuzz check --run 'python -c "from src.cart import average_price; assert average_price([]) == 0"'
+```
+
+### 5. Settle objections
+
+An agent that disagrees does not change the piece of another. It writes an objection:
+
+```markdown
+---
+by: tester
+intent: objection
+confidence: medium
+contradicts: guard
+---
+
+An average of 0 looks like a real price. `None` would be clearer.
+
+## Basis
+- assumption: a caller shows this value to customers
+```
+
+It stays open until one of the two replaces their piece, or somebody who wrote neither of them decides:
+
+```markdown
+---
+by: lead
+intent: decision
+confidence: medium
+based_on: guard, not-zero
+---
+
+We keep 0. The checkout only adds this value up.
+
+## Basis
+- assumption: nothing else calls `average_price`
+```
+
+### 6. Finish, read the report and commit
+
+Whoever wrote the goal ends the work with a `result`, or with a `review` that agrees with the result of another:
+
+```markdown
+---
+by: lead
+intent: result
+confidence: high
+based_on: empty-cart, guard, keep-zero
+---
+
+Empty carts caused the error. `average_price` now returns 0 for them.
+
+## Basis
+- the test in `guard` covers the empty cart
+```
+
+```console
+$ datapuzz check --strict
+...
+2 quotes found in their files
+complete: 7 pieces fit
+```
+
+`datapuzz report --strict > report.md` writes one page for people. A part of it:
+
+```markdown
+## Objections
+
+- not-zero by tester against guard, settled by lead in keep-zero: An average of 0 looks like a real price. `None` would be clearer.
+
+## Not verified
+
+- keep-zero assumes: nothing else calls `average_price`
+```
+
+Then commit as usual. If a changed file is explained nowhere, the commit stops:
+
+```console
+$ git commit -m "Fix empty carts"
+unseen   src/cart.py: no new piece names this new or changed file. To quote it is not enough: say what changed
+```
+
+If all is well, the pieces go into `puzzle/record.log`. From then on they are final. To correct one, its author writes a
+new piece with `replaces: its-name`.
+
+## The parts of a piece
+
+The file name is the name of the piece: `puzzle/empty-cart.puzz.md` is `empty-cart`.
+
+| `intent` | Use it for |
+|---|---|
+| `task` | Work to be done, usually with `Needs` |
+| `finding` | Something you found out or did |
+| `question` | Something you need to know, in `Needs` |
+| `review` | You looked at a piece and agree with it (`agrees`) |
+| `objection` | You think that a piece is wrong (`contradicts`) |
+| `decision` | A choice, also between two pieces that disagree |
+| `result` | The final answer |
+
+| Link in the header | Example |
+|---|---|
+| `answers` | `answers: goal.cause` fills the need `cause` of `goal` |
+| `based_on` | `based_on: empty-cart, guard` |
+| `agrees`, `contradicts` | `contradicts: guard` |
+| `replaces` | `replaces: guard` corrects a piece of your own |
+
+| Line under `## Basis` | What `datapuzz` does with it |
+|---|---|
+| `source FILE: "exact words"` | Looks for the words in the file |
+| ``test: `COMMAND` `` | Runs it, if you allow it. It must succeed only if the claim holds |
+| `assumption: TEXT` | Lists it in the report as not verified |
+| Anything else | Counts as reasoning |
+
+## Common tasks
+
+| I want to | Command |
+|---|---|
+| see all pieces at once | `datapuzz read` |
+| see one line for each piece | `datapuzz list` |
+| know which claims nobody else has looked at | `datapuzz check --review` |
+| find hidden text and changes that nobody explained | `datapuzz check --strict` |
+| do the same for all commits of a branch | `datapuzz check --strict --since origin/main` |
+| wait up to 5 minutes until nothing is missing | `datapuzz check --wait 300` |
+| require a passed test for every claim | `datapuzz check --tested --tests` |
+| use the pieces in a program | `datapuzz export` |
+
+All commands use the folder `puzzle`. For another one, add its name: `datapuzz check notes`.
+
+### Run an agent in a closed copy
+
+```
+datapuzz run helper "python my_agent.py"
+```
+
+The agent works in a private copy of the project. This one wrote a file but said nothing about it, so your project stays
+as it was:
+
+```console
+rejected helper wrote no piece
+rejected NOTES.md: no new piece names this change
+Nothing was taken over. The work is in /tmp/datapuzz-run-dade755ceaca36fd
+```
+
+With a piece that names the file, its work is taken over:
+
+```console
+accepted NOTES.md
+accepted puzzle/notes.puzz.md
+```
+
+### Sign pieces
+
+`by` is only a name that somebody typed. A signature shows whose key was used:
+
+```
+datapuzz key helper ../helper.key >> signers.txt
+datapuzz run helper "python my_agent.py" --key ../helper.key
+datapuzz check --signers signers.txt
+```
+
+Every piece then needs a signature, also yours: `datapuzz sign ../lead.key puzzle/goal.puzz.md`. Keep the keys outside
+the project.
+
+### Set rules
+
+Put `datapuzz.json` into the top folder, with only the lines that you need. This lets `fixer` change code but
+`code_reader` only write pieces, and allows one test for `--tests`:
+
+```json
+{
+  "ignore": ["**/*.lock", "dist/"],
+  "agents": { "code_reader": [], "fixer": ["src/", "tests/"] },
+  "tests": ["python -m pytest tests/test_cart.py"]
+}
+```
+
+`agents` counts for `datapuzz run`. The [reference](docs/REFERENCE.md#rules) explains all rules.
 
 ## Make it mandatory
 
