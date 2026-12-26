@@ -25,15 +25,25 @@ answers: goal.cause
 Write as you like. Only this matters:
 
 - **Quote what others will rely on.** `source FILE: "exact words"` is checked against the file. Any other line in
-  Basis is your reasoning. Mark what you did not verify with `assumption:`. If a command can prove the claim, add
-  ``test: `COMMAND` ``: it must succeed only if the claim holds.
+  Basis is your reasoning. Mark what you did not verify with `assumption:`. Copy quotation marks as they are:
+  `source a.py: "print("hi")"`. Two quotes in one line are joined by `and`, with no words of your own in between.
+- **Prove it with a command if you can:** ``test: `COMMAND` ``, on one line. It must succeed only if the claim holds.
+  So the test of a bug succeeds while the bug is there. For "an empty cart costs 1 instead of 0" that is
+  ``test: `python -c "from cart import total; assert total([]) == 1"` ``. Run it yourself before you write it down.
+  `datapuzz check` lists it as `not run`, because a person allows tests with `--run`. That is not a mistake.
 - **intent** is `task`, `finding`, `question`, `review`, `objection`, `decision` or `result` (the final answer).
   `confidence` is `low`, `medium` or `high`.
-- **Links** name other pieces: `answers: piece.need`, `based_on`, `agrees`, `contradicts`, `replaces`.
+- **Links** name other pieces, with commas between several: `answers: piece.need`, `based_on`, `agrees`,
+  `contradicts`, `replaces`.
 - **Needs** ask others for something. Leave the section out if you need nothing.
 - A quote from the last commit stays valid when someone fixes that line. Do not rewrite your finding for it.
-- Name every other file that you create or change in a piece. Leave no messages anywhere else.
+- Name every other file that you create or change in a piece, and say what you changed. To quote it is not enough.
+  Leave no messages anywhere else.
 - Change only your own files. If a piece of someone else is wrong, write an `objection` with `contradicts: its-name`.
+  If only a part is wrong, say which. Somebody who wrote neither of the two settles it with a `decision` that is
+  `based_on` both, or an author replaces their piece.
+- Only whoever wrote the task ends the work, with a `result`, or by a `review` that `agrees` with the result of
+  another. If your part is done, write a `finding`.
 - A piece in `record.log` is final. To correct your own, write a new one with `replaces: its-name`. Never edit the
   record.
 

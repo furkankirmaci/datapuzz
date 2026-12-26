@@ -81,7 +81,7 @@ Then run it in your project:
 $ datapuzz check puzzle
 mistake  fix: 'src/cart.py' does not contain: return total / count
 missing  anyone must answer goal.cause: what makes it fail?
-missing  the lead must write a result
+missing  lead must write a result
 ```
 
 `datapuzz report puzzle` prints the page for people. The [reference](docs/REFERENCE.md) has all commands and options.
@@ -151,6 +151,7 @@ pieces, with only the guide and their file tools.
 - `--strict` only reports. It does not look at files that git ignores, or at commit messages.
 - Nothing here notices a message hidden in ordinary words, in the address of a link, in a picture or in the kind and
   number of spaces.
+- An agent can quote a file that it wrote itself, or cut a quote so that it means something else. Readers must look.
 - The file format has its own version, 0.1, and may change.
 
 ## Why it exists

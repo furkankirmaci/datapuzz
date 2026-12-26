@@ -199,6 +199,12 @@ fn parse_basis(item: &str) -> Result<Basis, String> {
     if word == "source" {
         return Err(format!("basis '{item}' must look like: source FILE: \"exact quote\""));
     }
+    if let Some(text) = item.strip_prefix("test:").map(str::trim) {
+        // It would be taken for a sentence, and nobody would notice that the test never runs.
+        if text.starts_with('`') && unquote(text).is_none() {
+            return Err(format!("'{item}': put the whole command on one line, as in test: `COMMAND`"));
+        }
+    }
     Ok(match item.split_once(':') {
         // Without quotation marks it is a sentence about a test.
         Some(("test", text)) if unquote(text).is_some() => {
@@ -442,6 +448,17 @@ impl Piece {
         if bad.is_empty() { Ok(piece) } else { Err(bad) }
     }
 
+    /// What the piece says in its own words. Quotes from files are left out: whoever quotes a file does not
+    /// say that they changed it.
+    pub fn statements(&self) -> String {
+        let mut out = vec![self.text.clone()];
+        out.extend(self.extra.values().cloned());
+        out.extend(self.body.iter().map(|(_, text)| text.clone()));
+        out.extend(self.basis.iter().filter(|b| !matches!(b, Basis::Quote { .. })).map(ToString::to_string));
+        out.extend(self.needs.iter().map(|n| n.ask.clone()));
+        out.join("\n")
+    }
+
     pub fn targets(&self, rel: Rel) -> impl Iterator<Item = &str> {
         self.links.iter().filter(move |l| l.rel == rel).map(|l| l.to.as_str())
     }
@@ -652,5 +669,16 @@ mod tests {
         ] {
             assert!(errors(&format!("---\nby: a\nintent: {intent}\n---\n")).contains(part));
         }
+    }
+
+    #[test]
+    fn a_test_is_on_one_line() {
+        let read = |basis: &str| {
+            let head = "---\nby: a\nintent: finding\nconfidence: high\n---\nx\n## Basis\n";
+            Piece::parse("p", &format!("{head}{basis}"))
+        };
+        assert_eq!(read("- test: `a b`").unwrap().basis, [Basis::Test("a b".into())]);
+        assert!(read("- test: `python -c \"x\ny\"`").unwrap_err()[0].contains("on one line"));
+        assert_eq!(read("- test: ran it by hand").unwrap().basis.len(), 1);
     }
 }

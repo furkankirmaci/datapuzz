@@ -32,8 +32,9 @@ In Basis and Needs each line is an item, with or without `- `, and an indented l
 - **Basis:** `source FILE: "QUOTE"` is a quote. So are `tool FILE: "QUOTE"` and `FILE: "QUOTE"` if `FILE` has no
   spaces and contains `.` or `/`. A remark in parentheses can follow `FILE`. `tool` marks saved tool output. Backticks can stand in place of the quotation
   marks, and a remark can follow. The quote must be found in the file, where every run of whitespace counts as
-  one space. One item can hold several quotes. `FILE` is a relative path inside the project, without `..`. ``test: `COMMAND` `` is a command that
-  succeeds, with exit code 0, if the claim holds. `assumption: TEXT` is not verified. Any
+  one space. `\"` in a quote also stands for `"`. One item can hold several quotes, as in `"A" and "B"`, with only `and`, `or`, `,`,
+  `;` or `...` between them. `FILE` is a relative path inside the project, without `..`. ``test: `COMMAND` `` is a command that
+  succeeds, with exit code 0, if the claim holds. It is on one line. `assumption: TEXT` is not verified. Any
   other item is reasoning, but one that starts with `source ` must be a quote.
 - **Needs:** `NAME: TEXT` or `NAME (FROM): TEXT`. `FROM` is the shape that the answer must have or, if no shape
   has that name, who is asked. Names are unique in the piece. `TEXT: TEXT` asks whoever the
@@ -53,7 +54,7 @@ In Basis and Needs each line is an item, with or without `- `, and an indented l
 ## Rules between pieces
 
 - Links name existing pieces and never form a loop.
-- Only the author of a piece can replace it, and nobody agrees with their own piece.
+- Only the author of a piece can replace it. What others write leaves it live. And nobody agrees with their own piece.
 - A piece with a `shape` has every required field of it, with values of the right type, and no other fields.
 - A piece that answers a need with a shape has that shape.
 - When a shape was replaced, its old name stands for the newest version.
@@ -64,11 +65,14 @@ A piece is *live* until another piece replaces it. A puzzle is complete when it 
 these gaps:
 
 - **hole:** no live piece answers a need of a live piece. An answer to an older version still counts;
-- **conflict:** a live piece contradicts a live piece, and no live `decision` is based on both;
+- **conflict:** a live piece contradicts a live piece, and no live `decision` by a third author is based on both;
 - **stale:** a live piece is based on a replaced one;
 - **unreviewed**, only if reviews are asked for: no live piece by another author agrees with, contradicts or is
   based on a live `shape`, `finding`, `decision` or `result`;
-- **no result:** there is no live piece with intent `result`.
+- **no result:** the author of a live `task` without links has no live `result`, and no live piece that agrees with
+  one. Without such a task, any live `result` will do.
+
+Authors whose names differ only in upper and lower case count as the same one for reviews and conflicts.
 
 ## Tests
 

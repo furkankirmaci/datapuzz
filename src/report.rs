@@ -129,7 +129,12 @@ pub fn report(audit: &Audit) -> String {
                 matches!(g, crate::puzzle::Gap::Conflict { piece, target }
                 if piece.name == p.name && target.name == t)
             });
-            let state = if open { "**open**" } else { "settled" };
+            let by = puzzle.pieces.get(t).and_then(|t| puzzle.settled(p, t));
+            let state = match by {
+                _ if open => "**open**".to_string(),
+                Some(d) => format!("settled by {} in {}", safe(&d.by), d.name),
+                None => "settled".to_string(),
+            };
             objections.push(format!("{} by {} against {t}, {state}: {}", p.name, safe(&p.by), first_line(p)));
         }
     }

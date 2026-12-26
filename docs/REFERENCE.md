@@ -54,7 +54,8 @@ The command can start any agent. It runs in a private copy of the project, witho
 work is taken over only if
 
 - it wrote at least one piece, without mistakes and under its own name;
-- its new pieces name every file and folder that it created, changed or deleted;
+- its new pieces name every file and folder that it created, changed or deleted. To quote a file that was there before
+  is not enough: the piece must say what changed;
 - nothing is hidden in the pieces, and it did not touch the pieces of others;
 - it did not touch the files that control agents and checks, or whatever else [your rules](#rules) protect.
 
@@ -89,8 +90,8 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
 - **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader ../reader.key` makes a private key
   and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign ../reader.key
   puzzle/fix.puzz.md`. The signatures are standard Ed25519.
-- **`--strict`** reports invisible characters, HTML, link titles and other text that Markdown does not show, other files
-  in the puzzle folder, and new or changed files and empty folders in the project that no new piece names. It needs
+- **`--strict`** reports invisible characters, HTML, link titles, YAML comments and other text that a page does not show,
+  a puzzle folder that is a link, other files in it, and new or changed files and empty folders in the project that no new piece names. It needs
   git. With `--since REVISION` it also covers what was committed after that revision.
 
 `datapuzz report` takes the same options and prints one page for people: the result, how it was reached, who objected,

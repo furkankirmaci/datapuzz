@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::hidden::hidden_text;
-use crate::piece::{Basis, EXTENSION, Intent, Rel};
+use crate::piece::{Basis, EXTENSION, Intent, Piece, Rel};
 use crate::policy::{self, Policy};
 use crate::puzzle::Puzzle;
 use crate::record;
@@ -273,9 +273,31 @@ pub fn untested(puzzle: &Puzzle, passed: &dyn Fn(&str) -> bool) -> Notes {
     open.map(|p| (p.name.clone(), "no passing test backs this claim".into())).collect()
 }
 
+/// What pieces say about files.
+#[derive(Default)]
+pub(crate) struct Said {
+    all: String,
+    /// Without what they quote.
+    own: String,
+}
+
+impl Said {
+    pub fn add(&mut self, text: &str) {
+        let own = Piece::parse("x", text).map_or_else(|_| text.to_string(), |p| p.statements());
+        self.all += &format!("{text}\n");
+        self.own += &format!("{own}\n");
+    }
+
+    /// Whether a changed file is named. A new file may be named as evidence only, such as the saved output
+    /// of a tool. If a file was there before, readers must be told that it changed.
+    pub fn names(&self, path: &str, is_new: bool) -> bool {
+        mentions(if is_new { &self.all } else { &self.own }, path.trim_end_matches('/'))
+    }
+}
+
 /// Whether `text` has `path` as a whole, and not as a part of a longer path.
-pub(crate) fn mentions(text: &str, path: &str) -> bool {
-    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '/');
+fn mentions(text: &str, path: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\');
     text.match_indices(path).any(|(i, _)| {
         let (before, after) = (&text[..i], &text[i + path.len()..]);
         let before = before.strip_suffix("./").unwrap_or(before);
@@ -285,7 +307,7 @@ pub(crate) fn mentions(text: &str, path: &str) -> bool {
             Some(c) => !part(c),
             None => true,
         };
-        ends && !before.ends_with(part)
+        ends && !before.ends_with(part) && !before.ends_with('.')
     })
 }
 
@@ -315,12 +337,32 @@ fn find_empty(dir: &Path, path: &str, ignored: &BTreeSet<String>, out: &mut Vec<
     Ok(())
 }
 
+/// Where the puzzle folder is in the project, as it is written. `None` if it is somewhere else.
+fn place(dir: &Path, root: &Path) -> Option<PathBuf> {
+    let clean = |p: &Path| -> Option<PathBuf> { Some(std::path::absolute(p).ok()?.components().collect()) };
+    let (dir, root) = (clean(dir)?, clean(root)?);
+    let inside = dir.strip_prefix(&root).ok()?;
+    inside.components().all(|c| matches!(c, Component::Normal(_))).then(|| inside.to_path_buf())
+}
+
 /// Lists what people who read the pieces would miss: hidden text in them, other files in the puzzle
 /// folder, and files and empty folders in the project that are new or changed since the git
 /// revision `since` and that no piece since then names. Files that git ignores are not looked at.
 /// The second list has what is allowed, but good to know: protected files, and those that the policy ignores.
 pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<(Vec<String>, Vec<String>)> {
     let (mut out, mut notes, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
+    let place = place(dir, root);
+    // Behind a link, git would look for the old record in another place, and find nothing to compare.
+    let mut above = place.iter().flat_map(|p| p.ancestors()).filter(|p| !p.as_os_str().is_empty());
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    if above.any(|p| is_link(&root.join(p))) || is_link(dir) {
+        out.push(format!("{}: is a link. The puzzle must be a real folder", dir.display()));
+    }
+    let was = |name: &str| match &place {
+        // From the project, because the folder could have become a repository of its own.
+        Some(place) => old_file(root, since, &place.join(name).to_string_lossy().replace('\\', "/")),
+        None => old_file(dir, since, name),
+    };
     let mut names = BTreeSet::new();
     for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
         names.insert(entry?.file_name().to_string_lossy().into_owned());
@@ -330,9 +372,8 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
             let text = fs::read_to_string(dir.join(name)).unwrap_or_default();
             let list = hidden_text(&text).into_iter().map(|h| format!("{piece}: {h}"));
             // A recorded piece cannot be corrected any more. So one from before is a note, not a mistake.
-            let before = || git(dir, &["show", "--end-of-options", &format!("{since}:./{name}")]);
-            let same = |old: Vec<String>| old.concat().replace("\r\n", "\n") == text.replace("\r\n", "\n");
-            if list.len() > 0 && before().is_ok_and(same) { notes.extend(list) } else { out.extend(list) }
+            let same = |old: String| old.replace("\r\n", "\n") == text.replace("\r\n", "\n");
+            if list.len() > 0 && was(name)?.is_some_and(same) { notes.extend(list) } else { out.extend(list) }
         } else if name != "README.md"
             && name != record::FILE
             && !name.strip_suffix(".sig").is_some_and(|n| names.contains(n))
@@ -342,10 +383,9 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
     }
 
     // The record only grows. Without the file in the old revision there is nothing to compare.
-    let old = format!("{since}:./{}", record::FILE);
-    if let Ok(old) = git(dir, &["show", "--end-of-options", &old]) {
+    if let Some(old) = was(record::FILE)? {
         let now = fs::read_to_string(dir.join(record::FILE)).unwrap_or_default();
-        if !old.concat().lines().eq(now.lines().take(old.concat().lines().count())) {
+        if !old.lines().eq(now.lines().take(old.lines().count())) {
             out.push(format!("{}: entries from {since} were changed or removed", record::FILE));
         }
     }
@@ -355,6 +395,10 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
     let changed =
         ["diff", "--name-only", "-z", "--no-renames", "--relative", "--end-of-options", since, "--"];
     let mut paths: BTreeSet<String> = git(root, &changed)?.into_iter().collect();
+    let mut known = changed;
+    known[1] = "--diff-filter=a";
+    let known = [&known[..1], &["--name-only"], &known[1..]].concat();
+    let known: BTreeSet<String> = git(root, &known)?.into_iter().collect();
     let mut ignored = BTreeSet::new();
     let status = ["status", "--porcelain", "-z", "--no-renames", "-uall", "--ignored=matching", "--", "."];
     for line in git(root, &status)? {
@@ -373,10 +417,9 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
     let dir = fs::canonicalize(dir)?;
     let guide = include_str!("../GUIDE.md");
     // Only new and changed pieces count. An old one can name a file, but does not tell of this change.
-    let mut said = String::new();
+    let mut said = Said::default();
     for path in paths.iter().filter(|p| p.ends_with(EXTENSION)) {
-        said.push_str(&fs::read_to_string(root.join(path)).unwrap_or_default());
-        said.push('\n');
+        said.add(&fs::read_to_string(root.join(path)).unwrap_or_default());
     }
     for path in paths {
         let full = root.join(&path);
@@ -401,9 +444,11 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
         }
         if policy.ignores(&path) {
             skipped.push(path);
-        } else if !mentions(&said, path.trim_end_matches('/')) {
+        } else if !said.names(&path, !known.contains(&path)) {
             let what = if path.ends_with('/') { "folder" } else { "file" };
-            out.push(format!("{path}: no new piece names this new or changed {what}"));
+            let only =
+                if said.names(&path, true) { ". To quote it is not enough: say what changed" } else { "" };
+            out.push(format!("{path}: no new piece names this new or changed {what}{only}"));
         }
     }
     if !skipped.is_empty() {
@@ -422,6 +467,9 @@ mod tests {
 
     #[test]
     fn paths_are_matched_as_a_whole() {
+        for text in ["x.src/a.py", "../src/a.py", "old\\src/a.py"] {
+            assert!(!mentions(text, "src/a.py"), "{text}");
+        }
         for text in ["see src/a.py.", "`./src/a.py`", "source src/a.py: \"x\""] {
             assert!(mentions(text, "src/a.py"), "{text}");
         }
@@ -581,6 +629,35 @@ mod tests {
         git(&root, &["add", "."]).unwrap();
         git(&root, &[&commit[..], &["commit", "-qm", "z"]].concat()).unwrap();
         assert_eq!((hidden("HEAD"), hidden("HEAD~1")), ([0, 1], [1, 0]));
+
+        // A new file can be named as evidence. For one that was there, a piece must say that it changed.
+        let quoting = |file: &str| {
+            format!("---\nby: a\nintent: review\nagrees: h\n---\nx\n## Basis\n- tool {file}: \"1\"\n")
+        };
+        write("old.txt", "31");
+        write("out.txt", "1");
+        write("puzzle/q.puzz.md", &(quoting("old.txt") + "- out.txt: \"1\"\n"));
+        let found = unseen(&dir, &root, "HEAD").unwrap();
+        assert!(found.iter().any(|f| f.starts_with("old.txt") && f.contains("not enough")), "{found:?}");
+        assert!(!found.iter().any(|f| f.starts_with("out.txt")), "{found:?}");
+        write("puzzle/q.puzz.md", &quoting("out.txt").replace("\nx\n", "\nI changed `old.txt`.\n"));
+        assert!(!unseen(&dir, &root, "HEAD").unwrap().iter().any(|f| f.contains(".txt: no new")));
+
+        // The old record is found although the folder is a repository of its own, or a link.
+        write("puzzle/record.log", "one\n");
+        git(&root, &["add", "."]).unwrap();
+        git(&root, &[&commit[..], &["commit", "-qm", "r"]].concat()).unwrap();
+        write("puzzle/record.log", "two\n");
+        git(&dir, &["init", "-q"]).unwrap();
+        let has = |what: &str| unseen(&dir, &root, "HEAD").unwrap().iter().any(|f| f.contains(what));
+        assert!(has("entries from HEAD were changed"));
+        fs::remove_dir_all(dir.join(".git")).unwrap();
+        #[cfg(unix)]
+        {
+            fs::rename(&dir, root.join("real")).unwrap();
+            std::os::unix::fs::symlink("real", &dir).unwrap();
+            assert!(has("is a link") && has("entries from HEAD were changed"));
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -30,11 +30,28 @@ pub struct Puzzle {
 /// Something that keeps the puzzle from being finished. `Display` says who can do what about it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gap<'a> {
-    Hole { piece: &'a Piece, need: &'a Need, shape: Option<&'a Piece> },
-    Conflict { piece: &'a Piece, target: &'a Piece },
-    Stale { piece: &'a Piece, on: &'a str, newest: &'a str },
-    Unreviewed { piece: &'a Piece },
-    NoResult,
+    Hole {
+        piece: &'a Piece,
+        need: &'a Need,
+        shape: Option<&'a Piece>,
+    },
+    Conflict {
+        piece: &'a Piece,
+        target: &'a Piece,
+    },
+    Stale {
+        piece: &'a Piece,
+        on: &'a str,
+        newest: &'a str,
+    },
+    Unreviewed {
+        piece: &'a Piece,
+    },
+    /// The author of a task has not written a result, and has not agreed with one.
+    NoResult {
+        lead: Option<&'a str>,
+        others: Vec<&'a str>,
+    },
 }
 
 impl fmt::Display for Gap<'_> {
@@ -50,7 +67,7 @@ impl fmt::Display for Gap<'_> {
             }
             Gap::Conflict { piece, target } => write!(
                 f,
-                "{} contradicts {}: {} replaces a piece, or someone writes a decision based on both",
+                "{} contradicts {}: {} replaces a piece, or someone else writes a decision based on both",
                 piece.name,
                 target.name,
                 if piece.by == target.by {
@@ -67,13 +84,21 @@ impl fmt::Display for Gap<'_> {
             Gap::Unreviewed { piece } => {
                 write!(f, "anyone but {} must review {}: agree, object or build on it", piece.by, piece.name)
             }
-            Gap::NoResult => write!(f, "the lead must write a result"),
+            Gap::NoResult { lead, others } => {
+                write!(f, "{} must write a result", lead.unwrap_or("the lead"))?;
+                if others.is_empty() { Ok(()) } else { write!(f, ", or agree with {}", others.join(" or ")) }
+            }
         }
     }
 }
 
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether two names are the same author. `Ann` cannot pass as somebody else than `ann`.
+fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 impl Puzzle {
@@ -215,7 +240,7 @@ impl Puzzle {
                         target.by, l.to
                     ));
                 }
-                Rel::Agrees if target.by == piece.by => {
+                Rel::Agrees if same(&target.by, &piece.by) => {
                     out.push(format!("'{}' is your own piece: someone else must review it", l.to));
                 }
                 _ => {}
@@ -283,7 +308,9 @@ impl Puzzle {
     }
 
     fn replacement(&self, name: &str) -> Option<&str> {
-        let by = |p: &&Piece| p.targets(Rel::Replaces).any(|t| t == name);
+        // Others cannot make a piece disappear. That they tried is a mistake in their piece.
+        let author = &self.pieces.get(name)?.by;
+        let by = |p: &&Piece| p.by == *author && p.targets(Rel::Replaces).any(|t| t == name);
         self.pieces.values().find(by).map(|p| p.name.as_str())
     }
 
@@ -303,6 +330,34 @@ impl Puzzle {
     /// Pieces that nothing has replaced.
     pub fn live(&self) -> impl Iterator<Item = &Piece> {
         self.pieces.values().filter(|p| self.replacement(&p.name).is_none())
+    }
+
+    /// The decision that settles a conflict. It is based on both pieces, and none of their authors wrote it.
+    pub fn settled(&self, piece: &Piece, target: &Piece) -> Option<&Piece> {
+        self.live().find(|d| {
+            d.intent == Intent::Decision
+                && ![piece, target].iter().any(|side| same(&side.by, &d.by))
+                && [piece, target].iter().all(|side| d.targets(Rel::BasedOn).any(|t| t == side.name))
+        })
+    }
+
+    /// Who gave the work, and so says when it is done: the authors of the tasks that come from no other piece.
+    /// Each writes a result, or agrees with one.
+    fn no_result(&self) -> Vec<Gap<'_>> {
+        let results: Vec<&Piece> = self.live().filter(|p| p.intent == Intent::Result).collect();
+        let tasks = self.live().filter(|p| p.intent == Intent::Task && p.links.is_empty());
+        let leads: BTreeSet<&str> = tasks.map(|p| p.by.as_str()).collect();
+        if leads.is_empty() && results.is_empty() {
+            return vec![Gap::NoResult { lead: None, others: vec![] }];
+        }
+        let done = |lead: &str| {
+            let agreed =
+                |r: &Piece| self.live().any(|p| p.by == lead && p.targets(Rel::Agrees).any(|t| t == r.name));
+            results.iter().any(|r| r.by == lead || agreed(r))
+        };
+        let others: Vec<&str> = results.iter().map(|r| r.name.as_str()).collect();
+        let open = leads.into_iter().filter(|lead| !done(lead));
+        open.map(|lead| Gap::NoResult { lead: Some(lead), others: others.clone() }).collect()
     }
 
     /// What is still missing. With `review`, also the claims that no other agent has looked at.
@@ -328,12 +383,7 @@ impl Puzzle {
                 else {
                     continue;
                 };
-                let settled = self.live().any(|d| {
-                    d.intent == Intent::Decision
-                        && d.targets(Rel::BasedOn).any(|t| t == piece.name)
-                        && d.targets(Rel::BasedOn).any(|t| t == name)
-                });
-                if !settled {
+                if self.settled(piece, target).is_none() {
                     out.push(Gap::Conflict { piece, target });
                 }
             }
@@ -349,7 +399,7 @@ impl Puzzle {
                     piece.intent,
                     Intent::Shape | Intent::Finding | Intent::Decision | Intent::Result
                 );
-                let seen = self.live().filter(|p| p.by != piece.by).any(|p| {
+                let seen = self.live().filter(|p| !same(&p.by, &piece.by)).any(|p| {
                     [Rel::Agrees, Rel::BasedOn, Rel::Contradicts]
                         .into_iter()
                         .any(|rel| p.targets(rel).any(|t| t == piece.name))
@@ -359,9 +409,7 @@ impl Puzzle {
                 }
             }
         }
-        if !self.live().any(|p| p.intent == Intent::Result) {
-            out.push(Gap::NoResult);
-        }
+        out.extend(self.no_result());
         out
     }
 
@@ -431,11 +479,20 @@ impl Puzzle {
     }
 }
 
-/// Whether `text` has the quote. `"a" and "b"` in one item are two quotes.
+/// Whether `text` has the quote. `"a" and "b"` in one item are two quotes, with nothing else between them,
+/// or a made-up sentence would look like a part of the file. `\"` is a quotation mark in the file.
 fn has_quote(text: &str, quote: &str) -> bool {
+    const ESCAPED: &str = "\u{1}";
     let text = squash(text);
     let has = |q: &str| !q.trim().is_empty() && text.contains(&squash(q));
-    has(quote) || (quote.contains('"') && quote.split('"').step_by(2).all(has))
+    let marked = quote.replace("\\\"", ESCAPED);
+    let either = |q: &str| has(&q.replace(ESCAPED, "\\\"")) || has(&q.replace(ESCAPED, "\""));
+    let parts: Vec<&str> = marked.split('"').collect();
+    let joined = |s: &str| matches!(s.trim(), "and" | "or" | "," | ", and" | ";" | "..." | "…");
+    has(quote)
+        || (parts.len() % 2 == 1
+            && parts.iter().step_by(2).all(|q| either(q))
+            && parts.iter().skip(1).step_by(2).all(|s| joined(s)))
 }
 
 #[cfg(test)]
@@ -455,6 +512,70 @@ mod tests {
     fn puzzle(files: &[(&str, &str)]) -> Puzzle {
         let files = files.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
         Puzzle::from_files(files, |f| (f == "log").then(|| "big\nboom\nnow".into()))
+    }
+
+    #[test]
+    fn nothing_can_be_put_between_quotes() {
+        let text = "if state not in NEXT:\n  say(\"hi\")  # \\\"";
+        for good in [
+            "if state not in NEXT",
+            "if state\" and \"NEXT",
+            "if state\", \"not\" ... \"NEXT",
+            "say(\"hi\")",
+            "say(\\\"hi\\\")",
+            "state\" and \"say(\\\"hi\\\")",
+        ] {
+            assert!(has_quote(text, good), "{good}");
+        }
+        for bad in [
+            "if state\" is never checked against \"NEXT",
+            "if state\" is wrong",
+            "if state\" and \"",
+            "if state\" and \"nothing",
+            "say(\\\"ho\\\")",
+        ] {
+            assert!(!has_quote(text, bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_author_of_the_task_ends_it() {
+        let task = piece("by: ann\nintent: task");
+        let result = |by: &str| piece(&format!("by: {by}\nintent: result\nconfidence: high\nbased_on: goal"));
+        let agree = |by: &str| piece(&format!("by: {by}\nintent: review\nagrees: r"));
+        let open = |files: &[(&str, &str)]| {
+            let p = puzzle(files);
+            assert_eq!(p.problems, []);
+            p.gaps(false).iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(open(&[("goal", &task)]), ["ann must write a result"]);
+        assert_eq!(
+            open(&[("goal", &task), ("r", &result("bob"))]),
+            ["ann must write a result, or agree with r"]
+        );
+        // A task of one's own does not help.
+        let own = piece("by: bob\nintent: task");
+        assert_eq!(open(&[("goal", &task), ("own", &own), ("r", &result("bob"))]).len(), 1);
+        assert_eq!(open(&[("goal", &task), ("r", &result("bob")), ("v", &agree("eve"))]).len(), 1);
+        assert_eq!(open(&[("goal", &task), ("r", &result("bob")), ("v", &agree("ann"))]), [""; 0]);
+        assert_eq!(open(&[("goal", &task), ("r", &result("ann"))]), [""; 0]);
+    }
+
+    #[test]
+    fn nobody_settles_their_own_conflict() {
+        let a = piece("by: ann\nintent: finding\nconfidence: high");
+        let b = piece("by: bob\nintent: objection\nconfidence: high\ncontradicts: a");
+        let end = |by: &str| {
+            let d = piece(&format!("by: {by}\nintent: decision\nconfidence: high\nbased_on: a, b"));
+            let p = puzzle(&[("a", &a), ("b", &b), ("d", &d)]);
+            assert_eq!(p.problems, []);
+            !p.gaps(false).iter().any(|g| matches!(g, Gap::Conflict { .. }))
+        };
+        assert_eq!(["ann", "bob", "Bob", "eve"].map(end), [false, false, false, true]);
+        // Somebody else's replacement is a mistake, and does not make the piece disappear.
+        let c = piece("by: bob\nintent: finding\nconfidence: high\nreplaces: a");
+        let p = puzzle(&[("a", &a), ("c", &c)]);
+        assert_eq!((p.problems.len(), p.live().count()), (1, 2));
     }
 
     #[test]

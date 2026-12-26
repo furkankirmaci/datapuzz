@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::audit::{git, is_private_key, mentions, private_dir, shell};
+use crate::audit::{Said, git, is_private_key, private_dir, shell};
 use crate::hidden::hidden_text;
 use crate::piece::EXTENSION;
 use crate::policy::Policy;
@@ -183,6 +183,11 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
     for path in &changed {
         if is_trick(path) && !before.contains_key(*path) {
             problems.push(format!("{path}: this name is not allowed"));
+        } else if !path.starts_with(&dir)
+            && path.get(..dir.len()).is_some_and(|p| p.eq_ignore_ascii_case(&dir))
+        {
+            // On many computers that is the same folder.
+            problems.push(format!("{path}: differs from {dir} only in upper and lower case"));
         } else if has_link(root, path) {
             problems.push(format!("{path}: is behind a link in the project"));
         }
@@ -208,7 +213,7 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
     };
     let folder = checked.0.join(&dir);
     let puzzle = Puzzle::load_with(&folder, Some(&checked.0), record::Record::load(&folder)?, &old)?;
-    let (mut said, mut own) = (String::new(), Vec::new());
+    let (mut said, mut own) = (Said::default(), Vec::new());
     for path in &changed {
         let Some(file) = path.strip_prefix(&dir) else {
             continue;
@@ -230,8 +235,7 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         }
         let wrong = puzzle.problems.iter().filter(|(n, _)| n == name);
         problems.extend(wrong.map(|(_, p)| format!("{path}: {p}")));
-        said.push_str(&text);
-        said.push('\n');
+        said.add(&text);
         own.push((*path).clone());
     }
     if own.is_empty() {
@@ -243,8 +247,10 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         } else if !policy.allows(author, path) {
             problems.push(format!("{path}: {author} may not change this, by the rules in datapuzz.json"));
         }
-        if !policy.ignores(path) && !mentions(&said, path.trim_end_matches('/')) {
-            problems.push(format!("{path}: no new piece names this change"));
+        if !policy.ignores(path) && !said.names(path, !before.contains_key(*path)) {
+            let only =
+                if said.names(path, true) { ". To quote it is not enough: say what changed" } else { "" };
+            problems.push(format!("{path}: no new piece names this change{only}"));
         }
     }
     for path in &changed {
@@ -369,6 +375,21 @@ mod tests {
             Outcome::Rejected(p, _) => assert!(p.iter().any(|p| p.contains(part)), "{part}: {p:?}"),
             Outcome::Accepted(files) => panic!("{part}: accepted {files:?}"),
         }
+    }
+
+    #[test]
+    fn to_quote_a_file_is_not_to_say_that_it_changed() {
+        let root = project("quote");
+        let quoting = |text: &str| piece("ann", text) + "## Basis\n- source a.txt: \"2\"\n";
+        for text in ["Nothing new.", "See old.a.txt."] {
+            let files = [("a.txt", "2"), ("puzzle/q.puzz.md", &*quoting(text))];
+            rejected(&root, &files, "", "To quote it is not enough");
+        }
+        let files = [("a.txt", "2"), ("puzzle/q.puzz.md", &*quoting("I set `a.txt` to 2."))];
+        assert!(matches!(agent(&root, &files, ""), Outcome::Accepted(_)));
+        #[cfg(target_os = "linux")]
+        rejected(&root, &[("PUZZLE/bob.puzz.md", &piece("bob", "x"))], "", "only in upper and lower case");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
