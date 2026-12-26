@@ -200,7 +200,11 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         }
     }
     fs::create_dir_all(checked.0.join(&dir))?;
-    let puzzle = Puzzle::load(&checked.0.join(&dir), Some(&checked.0))?;
+    let old = |_: &Path, file: &str| {
+        before.get(file.trim_start_matches("./")).map(|c| String::from_utf8_lossy(c).into_owned())
+    };
+    let folder = checked.0.join(&dir);
+    let puzzle = Puzzle::load_with(&folder, Some(&checked.0), record::Record::load(&folder)?, &old)?;
     let (mut said, mut own) = (String::new(), Vec::new());
     for path in &changed {
         let Some(file) = path.strip_prefix(&dir) else {
@@ -266,7 +270,7 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
             sign::sign(key, &root.join(path))?;
         }
     }
-    record::seal(&root.join(&dir), Some(root))?;
+    record::seal_with(&root.join(&dir), Some(root), &old)?;
     let done = changed.into_iter().cloned().collect();
     // The work is safe by now, so a file that is still open does not matter.
     let _ = fs::remove_dir_all(&copy);
@@ -344,6 +348,14 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "2");
         assert!(record::Record::load(&root.join("puzzle")).unwrap().of("q").is_some());
+        // One agent finds a bug and fixes it. The file was never committed.
+        let found =
+            "---\nby: ann\nintent: finding\nconfidence: low\n---\na.txt\n## Basis\n- source a.txt: \"2\"\n";
+        assert!(matches!(
+            agent(&root, &[("puzzle/f.puzz.md", found), ("a.txt", "3")], ""),
+            Outcome::Accepted(_)
+        ));
+        assert!(record::Record::load(&root.join("puzzle")).unwrap().of("f").is_some());
         bad(&[(q, &piece("ann", "changed later"))], "", "was changed after it was recorded");
         assert!(root.join(q).exists() && !root.join("x.tmp").exists());
         fs::remove_dir_all(&root).unwrap();

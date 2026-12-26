@@ -95,7 +95,8 @@ for, every piece must have one from a key of its author.
 
 Line ends count as a single `\n` in every hash. Only pieces without mistakes are added. It is a mistake if the chain
 does not fit, or if a recorded piece was changed or is missing. If a file that a recorded piece quotes has changed
-since, the quote is *dated*, not wrong.
+since, the quote is *dated*, not wrong. In a git repository, so is the quote of a piece that is not in the record yet, if
+the file had it in the last commit. `files` then has the hash of that version.
 
 ## Export
 

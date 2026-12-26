@@ -1,6 +1,6 @@
 [package]
 name = "datapuzz"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Makes the work of AI agents auditable: a Markdown record that agents must keep, with checked evidence, signatures and reports"

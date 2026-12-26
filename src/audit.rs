@@ -51,7 +51,10 @@ pub struct Audit {
 }
 
 pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
-    let mut out = Audit { puzzle: Puzzle::load(dir, root)?, ..Audit::default() };
+    let mut out = Audit {
+        puzzle: Puzzle::load_since(dir, root, rules.since.as_deref().unwrap_or("HEAD"))?,
+        ..Audit::default()
+    };
     // A wrong path must not look like a passed audit.
     if out.puzzle.pieces.is_empty() && out.puzzle.problems.is_empty() {
         bail!("no pieces (NAME.puzz.md) in {}. Is it the right folder?", dir.display());
@@ -229,7 +232,7 @@ pub(crate) fn private_dir(what: &str) -> Result<PathBuf> {
 }
 
 /// A file as it was in a git revision, or `None` if it was not there.
-fn old_file(root: &Path, revision: &str, path: &str) -> Result<Option<String>> {
+pub(crate) fn old_file(root: &Path, revision: &str, path: &str) -> Result<Option<String>> {
     let path = path.trim_start_matches("./");
     if git(root, &["ls-tree", "-z", "--name-only", "--end-of-options", revision, "--", path])?.is_empty() {
         return Ok(None);

@@ -18,11 +18,13 @@ pub struct Puzzle {
     pub problems: Vec<(String, String)>,
     /// How many quotes were found in their files.
     pub quotes: usize,
-    /// Quotes of recorded pieces from files that have changed since, as (piece name, what changed).
+    /// Quotes from files that have changed since, as (piece name, what changed).
     pub dated: Vec<(String, String)>,
     pub record: Record,
     /// The quoted files, as they are now.
     pub sources: BTreeMap<String, Option<String>>,
+    /// Quoted files as they were before the change, if a new piece quotes that version.
+    pub(crate) before: BTreeMap<String, String>,
 }
 
 /// Something that keeps the puzzle from being finished. `Display` says who can do what about it.
@@ -78,10 +80,24 @@ impl Puzzle {
     /// Reads every piece in `dir`. Quoted files are looked up from `root`. Without it, they are
     /// looked up from the current folder and then from the folder that `dir` is in.
     pub fn load(dir: &Path, root: Option<&Path>) -> Result<Self> {
-        Self::load_with(dir, root, Record::load(dir)?)
+        Self::load_since(dir, root, "HEAD")
     }
 
-    pub(crate) fn load_with(dir: &Path, root: Option<&Path>, record: Record) -> Result<Self> {
+    /// Like `load`. A new piece can also quote files as they were in this git revision, because others may
+    /// already have fixed what it found.
+    pub fn load_since(dir: &Path, root: Option<&Path>, revision: &str) -> Result<Self> {
+        Self::load_with(dir, root, Record::load(dir)?, &|root, file| {
+            crate::audit::old_file(root, revision, file).ok().flatten()
+        })
+    }
+
+    /// `old` gives a file as it was before the change.
+    pub(crate) fn load_with(
+        dir: &Path,
+        root: Option<&Path>,
+        record: Record,
+        old: &dyn Fn(&Path, &str) -> Option<String>,
+    ) -> Result<Self> {
         let mut files = BTreeMap::new();
         for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
             let path = entry?.path();
@@ -95,21 +111,27 @@ impl Puzzle {
         let beside = dir.join("..");
         let roots = root.map_or_else(|| vec![Path::new("."), &beside], |r| vec![r]);
         // Files inside the root only, so a piece cannot probe the rest of the disk.
-        Ok(Self::build(files, record, |file| {
-            let inside =
-                Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-            inside
-                .then(|| roots.iter().find_map(|r| fs::read(r.join(file)).ok()))
-                .flatten()
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-        }))
+        let inside = |file: &str| {
+            Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        };
+        let now = |file: &str| {
+            let bytes = roots.iter().filter(|_| inside(file)).find_map(|r| fs::read(r.join(file)).ok())?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let old = |file: &str| roots.iter().filter(|_| inside(file)).find_map(|r| old(r, file));
+        Ok(Self::build(files, record, now, old))
     }
 
     pub fn from_files(files: BTreeMap<String, String>, read: impl Fn(&str) -> Option<String>) -> Self {
-        Self::build(files, Record::default(), read)
+        Self::build(files, Record::default(), read, |_| None)
     }
 
-    fn build(files: BTreeMap<String, String>, record: Record, read: impl Fn(&str) -> Option<String>) -> Self {
+    fn build(
+        files: BTreeMap<String, String>,
+        record: Record,
+        read: impl Fn(&str) -> Option<String>,
+        old: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let mut puzzle = Puzzle { problems: record.check(&files), record, ..Puzzle::default() };
         for (name, text) in files {
             match Piece::parse(&name, &text) {
@@ -122,6 +144,19 @@ impl Puzzle {
                 puzzle.sources.entry(file.clone()).or_insert_with(|| read(file));
             }
         }
+        let mut before = BTreeMap::new();
+        for piece in puzzle.pieces.values().filter(|p| puzzle.record.of(&p.name).is_none()) {
+            for b in &piece.basis {
+                let Basis::Quote { file, quote, .. } = b else {
+                    continue;
+                };
+                let now = puzzle.sources.get(file).and_then(Option::as_ref);
+                if !before.contains_key(file) && !now.is_some_and(|t| has_quote(t, quote)) {
+                    before.extend(old(file).map(|t| (file.clone(), t)));
+                }
+            }
+        }
+        puzzle.before = before;
         let mut found = Vec::new();
         let mut dated = Vec::new();
         for piece in puzzle.pieces.values() {
@@ -189,8 +224,15 @@ impl Puzzle {
         out
     }
 
-    /// A recorded piece was checked when it was recorded. If the file has changed since, the quote is
-    /// not wrong but from an older version.
+    /// Whether a new piece has a quote that is no longer in the file, but was before the change.
+    pub(crate) fn quotes_before(&self, file: &str, quote: &str) -> bool {
+        let now = self.sources.get(file).and_then(Option::as_ref);
+        !now.is_some_and(|t| has_quote(t, quote))
+            && self.before.get(file).is_some_and(|t| has_quote(t, quote))
+    }
+
+    /// A recorded piece was checked when it was recorded, and a new one can quote what was there before
+    /// the change. If the file has changed since, the quote is not wrong but from an older version.
     fn check_quotes(&self, piece: &Piece, dated: &mut Vec<(String, String)>) -> Vec<String> {
         let mut out = Vec::new();
         let entry = self.record.of(&piece.name);
@@ -200,7 +242,8 @@ impl Puzzle {
             };
             let text = self.sources.get(file).and_then(Option::as_ref);
             let then = entry.and_then(|e| e.files.get(file));
-            if then.is_some_and(|then| text.map(|t| hash(t)).as_ref() != Some(then)) {
+            let recorded = then.is_some_and(|then| text.map(|t| hash(t)).as_ref() != Some(then));
+            if recorded || (entry.is_none() && self.quotes_before(file, quote)) {
                 dated.push((piece.name.clone(), format!("quotes '{file}', which has changed since")));
                 continue;
             }

@@ -95,6 +95,15 @@ impl Record {
 
 /// Adds every piece without mistakes that is not in the record yet. Returns their names.
 pub fn seal(dir: &Path, root: Option<&Path>) -> Result<Vec<String>> {
+    seal_with(dir, root, &|root, file| crate::audit::old_file(root, "HEAD", file).ok().flatten())
+}
+
+/// Like `seal`. `old` gives a file as it was before the change.
+pub(crate) fn seal_with(
+    dir: &Path,
+    root: Option<&Path>,
+    old: &dyn Fn(&Path, &str) -> Option<String>,
+) -> Result<Vec<String>> {
     let path = dir.join(FILE);
     let mut file = fs::OpenOptions::new()
         .read(true)
@@ -110,7 +119,7 @@ pub fn seal(dir: &Path, root: Option<&Path>) -> Result<Vec<String>> {
     if let Some(problem) = record.problem {
         bail!("{}: {problem}", path.display());
     }
-    let puzzle = Puzzle::load_with(dir, root, record.clone())?;
+    let puzzle = Puzzle::load_with(dir, root, record.clone(), old)?;
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let mut lines = String::new();
     let mut done = Vec::new();
@@ -118,15 +127,22 @@ pub fn seal(dir: &Path, root: Option<&Path>) -> Result<Vec<String>> {
         if record.of(name).is_some() || puzzle.problems.iter().any(|(n, _)| n == name) {
             continue;
         }
-        let quoted = piece.basis.iter().filter_map(|b| match b {
-            Basis::Quote { file, .. } => Some(file),
-            _ => None,
-        });
+        let mut quoted = BTreeMap::new();
+        for b in &piece.basis {
+            if let Basis::Quote { file, quote, .. } = b {
+                // The version that has the quote.
+                if puzzle.quotes_before(file, quote) {
+                    quoted.insert(file.clone(), hash(&puzzle.before[file]));
+                } else if let Some(Some(now)) = puzzle.sources.get(file) {
+                    quoted.entry(file.clone()).or_insert_with(|| hash(now));
+                }
+            }
+        }
         let entry = Entry {
             n: record.entries.len() + 1,
             piece: name.clone(),
             sha256: hash(&fs::read_to_string(dir.join(format!("{name}{EXTENSION}")))?),
-            files: quoted.filter_map(|f| Some((f.clone(), hash(&puzzle.sources.get(f)?.clone()?)))).collect(),
+            files: quoted,
             time,
             prev: record.head.clone(),
         };
@@ -147,6 +163,41 @@ pub fn seal(dir: &Path, root: Option<&Path>) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finding_stands_after_the_fix() {
+        use crate::audit::git;
+        let dir = std::env::temp_dir().join(format!("datapuzz-fixed-{}", std::process::id()));
+        fs::create_dir_all(dir.join("p")).unwrap();
+        let p = dir.join("p");
+        let piece = |name: &str, quote: &str| {
+            let text = format!(
+                "---\nby: a\nintent: finding\nconfidence: low\n---\nx\n## Basis\n- source a.py: \"{quote}\"\n"
+            );
+            fs::write(p.join(format!("{name}.puzz.md")), text).unwrap();
+        };
+        fs::write(dir.join("a.py"), "bug = 1\n").unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+        git(&dir, &["init", "-q"]).unwrap();
+        git(&dir, &["add", "."]).unwrap();
+        git(&dir, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
+        // Someone fixes the bug before the finding is recorded.
+        fs::write(dir.join("a.py"), "good = 1\n").unwrap();
+        piece("old", "bug = 1");
+        piece("new", "good = 1");
+        piece("lie", "never = 1");
+        let load = || Puzzle::load(&p, Some(&dir)).unwrap();
+        let names = |list: &[(String, String)]| list.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&load().problems), names(&load().dated)), (vec!["lie".into()], vec!["old".into()]));
+        assert_eq!(load().quotes, 1);
+        fs::remove_file(p.join("lie.puzz.md")).unwrap();
+        assert_eq!(seal(&p, Some(&dir)).unwrap(), ["new", "old"]);
+        // It also stands once the fix is committed.
+        git(&dir, &["add", "."]).unwrap();
+        git(&dir, &[&who[..], &["commit", "-qm", "y"]].concat()).unwrap();
+        assert_eq!((load().problems.len(), names(&load().dated)), (0, vec!["old".into()]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn changes_break_the_chain() {
