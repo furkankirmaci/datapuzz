@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use datapuzz::audit;
+use datapuzz::enforce;
 use datapuzz::gate::{self, Outcome};
 use datapuzz::piece::Piece;
 use datapuzz::piece::Rel;
@@ -23,10 +24,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create a puzzle folder with the guide for agents in it
+    /// Create a puzzle folder with the guide, and make agents use it: they cannot finish or commit without
     Init {
         #[arg(default_value = "puzzle")]
         dir: PathBuf,
+        /// Only create the folder, and force nobody
+        #[arg(long)]
+        optional: bool,
     },
     /// Report mistakes, and what is still missing. Fails if there are mistakes
     Check {
@@ -56,6 +60,9 @@ enum Command {
         /// With --strict, compare with this git revision
         #[arg(long, value_name = "REVISION", default_value = "HEAD", requires = "strict")]
         since: String,
+        /// For hooks: say nothing if all is well. Otherwise explain on standard error and exit with 2
+        #[arg(long)]
+        hook: bool,
     },
     /// Print all current pieces, short, with what is in doubt and what is missing
     Read {
@@ -128,16 +135,28 @@ fn headline(p: &Piece) -> String {
 
 fn main() -> Result<ExitCode> {
     match Cli::parse().command {
-        Command::Init { dir } => {
+        Command::Init { dir, optional } => {
             let guide = dir.join("README.md");
-            if guide.exists() {
+            if optional && guide.exists() {
                 bail!("{} already exists", guide.display());
             }
-            fs::create_dir_all(&dir)?;
-            fs::write(&guide, include_str!("../GUIDE.md"))?;
-            println!("Created {}. Tell your agents to read it.", guide.display());
+            if !optional {
+                let help =
+                    "agents can only be made to use it in a git repository. Run git init, or use --optional";
+                let (done, warning) =
+                    enforce::enforce(Path::new("."), &dir.to_string_lossy()).context(help)?;
+                println!("Mandatory from now on, through {}.", done.join(", "));
+                if let Some(warning) = warning {
+                    println!("WARNING {warning}");
+                }
+            }
+            if !guide.exists() {
+                fs::create_dir_all(&dir)?;
+                fs::write(&guide, include_str!("../GUIDE.md"))?;
+                println!("Created {}. Tell your agents to read it.", guide.display());
+            }
         }
-        Command::Check { dir, root, review, wait, run, tested, signers, strict, since } => {
+        Command::Check { dir, root, review, wait, run, tested, signers, strict, since, hook } => {
             let (before, end) = (snapshot(&dir)?, Instant::now() + Duration::from_secs(wait));
             while Instant::now() < end && snapshot(&dir)? == before {
                 std::thread::sleep(Duration::from_millis(500));
@@ -160,6 +179,19 @@ fn main() -> Result<ExitCode> {
                     fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
                 let bad = Signers::parse(&text)?.check(&dir, puzzle.pieces.values());
                 puzzle.problems.extend(bad);
+            }
+            if hook {
+                if puzzle.problems.is_empty() && unseen.is_empty() {
+                    return Ok(ExitCode::SUCCESS);
+                }
+                puzzle.problems.iter().for_each(|(name, problem)| eprintln!("mistake  {name}: {problem}"));
+                unseen.iter().for_each(|what| eprintln!("unseen   {what}"));
+                let dir = dir.display();
+                eprintln!(
+                    "Not finished: your work must be on record in {dir}. Read {dir}/README.md, then write a piece \
+                     that names each file above, or correct your own piece."
+                );
+                return Ok(ExitCode::from(2));
             }
             for (name, problem) in &puzzle.problems {
                 println!("mistake  {name}: {problem}");

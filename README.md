@@ -99,7 +99,8 @@ missing  the lead must write a result
 
 | Command | |
 |---|---|
-| `datapuzz init [DIR]` | Create the folder with the guide |
+| `datapuzz init [DIR] [--optional]` | Create the folder with the guide, and make agents use it |
+| `datapuzz run AUTHOR COMMAND` | Run an agent, and take over only what it says in pieces |
 | `datapuzz check [DIR] [--review] [--wait SECONDS]` | List mistakes and gaps, with `--review` also unreviewed claims. The exit code is 1 if there are mistakes, so it works in CI |
 | `datapuzz read [DIR]` | All current pieces at once, with what is in doubt first. Saves an agent from opening every file |
 | `datapuzz list [DIR]` | One line per piece, with a warning on those in doubt. For large puzzles |
@@ -107,12 +108,26 @@ missing  the lead must write a result
 
 ### Make it mandatory
 
+`datapuzz init` in a git repository makes agents use the format:
+
+- **Claude Code** cannot end its turn, and neither can its sub-agents, while a changed file is not named in a new piece
+  (hooks in `.claude/settings.json`).
+- **Any agent that commits** is stopped by the git hook `pre-commit`. That applies to people too, who can commit with
+  `--no-verify`.
+- `AGENTS.md` and `CLAUDE.md` tell agents the rule.
+
+Existing files are added to, not replaced. Git hooks are not part of a clone, so run `datapuzz init` in each. Use
+`datapuzz init --optional` to force nobody.
+
+An agent with full access could remove these hooks or commit with `--no-verify`. Two ways are stronger. One is to start
+the agent through `datapuzz run`:
+
 ```
 datapuzz run code_reader "python my_agent.py" --key reader.key
 ```
 
-The command can start any agent. It runs in a private copy of the project, without the git history. When it ends, its work is taken over
-only if
+The command can start any agent. It runs in a private copy of the project, without the git history. When it ends, its
+work is taken over only if
 
 - it wrote at least one piece, without mistakes and under its own name;
 - its new pieces name every file and folder that it created, changed or deleted;
@@ -121,7 +136,8 @@ only if
 Otherwise nothing is taken over, and you see why. With `--key` the pieces are signed after these checks, so the agent
 never needs the key. Start it in the top folder of a git repository.
 
-In CI, `datapuzz check puzzle --strict --since origin/main` blocks changes that no new piece names.
+The other is a required check in CI: `datapuzz check puzzle --strict --since origin/main` fails if no new piece names a
+change. Protect the main branch, so that nobody can go around it.
 
 ### Audit it
 

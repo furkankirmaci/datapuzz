@@ -5,6 +5,7 @@
 //! pieces comes back. SPEC.md defines the format.
 
 pub mod audit;
+pub mod enforce;
 pub mod gate;
 pub mod piece;
 pub mod puzzle;
