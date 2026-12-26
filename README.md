@@ -74,6 +74,49 @@ Checkout sometimes returns HTTP 500. Find out why.
 Then tell each agent: *"You are `code_reader`. Read `puzzle/README.md` and work on the goal."* This works for
 sub-agents, for agents of different vendors, and for one agent that continues tomorrow.
 
+## Use it
+
+| You want to | Do this |
+|---|---|
+| Try it with any agent | Copy the guide, as in [Start](#start). Nothing to install |
+| Check the work, or make the format mandatory | Install the [command](#check-it) and run `datapuzz init puzzle` |
+| Use pieces in your own program | Read them as below. To write one, create a file `NAME.puzz.md` |
+
+From Python, or any language that can start a command and read JSON. This needs the installed `datapuzz` command, there
+is no Python package:
+
+```python
+import json, subprocess
+
+out = subprocess.run(["datapuzz", "export", "puzzle"],
+                     capture_output=True, text=True, encoding="utf-8", check=True).stdout
+for piece in json.loads(out)["pieces"]:
+    print(piece["by"], piece["intent"], piece["text"])
+```
+
+From Rust, as a library:
+
+```toml
+[dependencies]
+anyhow = "1"
+datapuzz = { git = "https://github.com/furkankirmaci/datapuzz" }
+```
+
+```rust
+use std::path::Path;
+use datapuzz::puzzle::Puzzle;
+
+fn main() -> anyhow::Result<()> {
+    let puzzle = Puzzle::load(Path::new("puzzle"), None)?;
+    for piece in puzzle.live() {
+        println!("{}: {}", piece.by, piece.text);
+    }
+    Ok(())
+}
+```
+
+`Piece::body_schema()` turns a shape into a JSON Schema for structured model output.
+
 ## Why a puzzle
 
 - **Needs are holes.** Another agent fills one with a piece that `answers` it.
@@ -187,8 +230,7 @@ Someone could still write a whole new record. `--strict` compares it with the on
 that you can keep elsewhere. If two branches both added to the record, take the one from the main branch and run
 `datapuzz seal` again.
 
-It never calls an AI model. In Rust, use the same functions through `datapuzz::puzzle::Puzzle`.
-`Piece::body_schema()` turns a shape into a JSON Schema for structured model output.
+It never calls an AI model.
 
 ## Example
 
