@@ -7,7 +7,8 @@
 
 **Make the work of AI agents auditable: who said what, based on which evidence.**
 
-A free, open file format for what AI agents tell each other, as simple as Markdown. Experimental, version 0.1.
+A free, open file format for what AI agents tell each other, as simple as Markdown, and a tool that makes agents use
+it, checks their evidence, signs their work and reports to people. Experimental, version 0.1.
 
 ## Why it exists
 
@@ -121,8 +122,8 @@ missing  the lead must write a result
 Existing files are added to, not replaced. Git hooks are not part of a clone, so run `datapuzz init` in each. Use
 `datapuzz init --optional` to force nobody.
 
-An agent with full access could remove these hooks or commit with `--no-verify`. Two ways are stronger. One is to start
-the agent through `datapuzz run`:
+An agent with full access could remove these hooks or commit with `--no-verify`. Two ways are stronger. The first is to
+start the agent through `datapuzz run`:
 
 ```
 datapuzz run code_reader "python my_agent.py" --key reader.key
@@ -145,7 +146,7 @@ addresses in `allowed-hosts`:
 datapuzz run code_reader "docker compose -f /full/path/to/container/compose.yml run --rm -T agent claude -p \"Work on the goal in puzzle\" --permission-mode acceptEdits" --key reader.key
 ```
 
-The other is a required check in CI: `datapuzz check puzzle --strict --since origin/main` fails if no new piece names a
+The second way is a required check in CI: `datapuzz check puzzle --strict --since origin/main` fails if no new piece names a
 change. Protect the main branch, so that nobody can go around it.
 
 ### Audit it

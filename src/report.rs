@@ -150,7 +150,8 @@ pub fn report(audit: &Audit) -> String {
     let note = |(n, c): &(String, String), what: &str| format!("{n} {what} `{}`", safe(c));
     unsure.extend(audit.skipped.iter().map(|s| note(s, "names a test that was not run:")));
     unsure.extend(audit.weak.iter().map(|s| note(s, "names a test that also passes without the change:")));
-    unsure.extend(puzzle.dated.iter().map(|(n, t)| format!("{n} {t}")));
+    let dated: std::collections::BTreeSet<_> = puzzle.dated.iter().collect();
+    unsure.extend(dated.into_iter().map(|(n, t)| format!("{n} {t}")));
     list(&mut out, "Not verified", &unsure);
 
     let mut faults: Vec<_> =

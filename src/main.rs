@@ -230,7 +230,7 @@ fn main() -> Result<ExitCode> {
             for (name, command) in &weak {
                 println!("weak     {name}: `{command}` also passes without the change");
             }
-            for (name, what) in &puzzle.dated {
+            for (name, what) in puzzle.dated.iter().collect::<BTreeSet<_>>() {
                 println!("dated    {name} {what}");
             }
             println!("{} quotes found in their files", puzzle.quotes);
