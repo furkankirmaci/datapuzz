@@ -92,7 +92,8 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
   puzzle/fix.puzz.md`. The signatures are standard Ed25519.
 - **`--strict`** reports invisible characters, HTML, link titles, YAML comments and other text that a page does not show,
   a puzzle folder that is a link, other files in it, and new or changed files and empty folders in the project that no new piece names. It needs
-  git. With `--since REVISION` it also covers what was committed after that revision.
+  git. With `--since REVISION` it also covers what was committed after that revision. For a branch,
+  that is `$(git merge-base origin/main HEAD)`: with `origin/main` alone, what others did there would count too.
 
 `datapuzz report` takes the same options and prints one page for people: the result, how it was reached, who objected,
 and what nobody verified.

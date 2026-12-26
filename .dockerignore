@@ -1,0 +1,6 @@
+*
+!Cargo.toml
+!Cargo.lock
+!GUIDE.md
+!src
+!examples/ci/datapuzz-ci.sh

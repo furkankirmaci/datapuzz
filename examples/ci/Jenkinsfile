@@ -1,0 +1,21 @@
+// Jenkins: checks pull requests in a multibranch pipeline. Needs the plugin Docker Pipeline.
+// In the settings of the job, turn off shallow clones, and let it fetch the target branch too.
+pipeline {
+  agent {
+    docker { image 'ghcr.io/furkankirmaci/datapuzz:0.2.5' }
+  }
+  stages {
+    stage('datapuzz') {
+      when { changeRequest() }
+      steps {
+        // In single quotes, so that the shell reads the name of the branch, and Groovy does not put it into the command.
+        sh 'datapuzz-ci "$CHANGE_TARGET" --report datapuzz-report.md'
+      }
+      post {
+        always { archiveArtifacts artifacts: 'datapuzz-report.md', allowEmptyArchive: true }
+        // The next run in this folder would take it for a file that nobody explained.
+        cleanup { sh 'rm -f datapuzz-report.md' }
+      }
+    }
+  }
+}

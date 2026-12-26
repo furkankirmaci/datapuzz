@@ -298,7 +298,7 @@ The file name is the name of the piece: `puzzle/empty-cart.puzz.md` is `empty-ca
 | see one line for each piece | `datapuzz list` |
 | know which claims nobody else has looked at | `datapuzz check --review` |
 | find hidden text and changes that nobody explained | `datapuzz check --strict` |
-| do the same for all commits of a branch | `datapuzz check --strict --since origin/main` |
+| do the same for all commits of a branch | `datapuzz check --strict --since "$(git merge-base origin/main HEAD)"` |
 | wait up to 5 minutes until nothing is missing | `datapuzz check --wait 300` |
 | require a passed test for every claim | `datapuzz check --tested --tests` |
 | use the pieces in a program | `datapuzz export` |
@@ -363,7 +363,7 @@ From weakest to strongest. You can combine them.
 |---|---|---|
 | **Hooks** | `datapuzz init` | Claude Code cannot finish, and nobody can commit, while a changed file is named in no new piece. An agent with full access could go around this |
 | **A closed copy** | `datapuzz run AUTHOR COMMAND` | The agent works in a private copy of the project. Its work is taken over only if its pieces name every change and hide nothing |
-| **A required check** | [GitHub Actions](#github-actions) | A pull request fails without the pieces. The agent cannot remove the check |
+| **A required check** | [GitHub Actions](#github-actions) or [another pipeline](docs/CI.md) | A pull request fails without the pieces. The agent cannot remove the check |
 
 `datapuzz init` needs a git repository and adds to the files that are there. Run it in each clone. With `--optional` it
 only creates the folder. See [what it sets up](docs/REFERENCE.md#what-init-sets-up), and how to
@@ -392,8 +392,11 @@ jobs:
 
 A pull request then fails if a changed file is named in no new piece, or if a piece has mistakes. The report for people
 is on the summary page of the run. Make the check required for the main branch, so that nobody can go around it, and let
-a person approve changes in `.github/`. [action.yml](action.yml) lists the other inputs, such as `tests`. In other CI
-systems, run `datapuzz check puzzle --strict --since origin/main`.
+a person approve changes in `.github/`. [action.yml](action.yml) lists the other inputs, such as `tests`.
+### GitLab, Jenkins, Azure, Tekton and OpenShift
+
+There is an image that needs no root, with examples for each. See
+[Pipelines, Kubernetes and OpenShift](docs/CI.md).
 
 ## More options
 

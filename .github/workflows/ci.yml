@@ -18,6 +18,12 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo run --locked -- check examples/checkout-bug/puzzle --root examples/checkout-bug
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --tag datapuzz .
+      - run: sh .github/test-image.sh datapuzz
   action:
     runs-on: ubuntu-latest
     steps:

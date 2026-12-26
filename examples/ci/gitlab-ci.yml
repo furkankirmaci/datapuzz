@@ -1,0 +1,15 @@
+# GitLab CI: checks merge requests. Put this into .gitlab-ci.yml.
+# Then turn on "Pipelines must succeed" in the settings for merge requests.
+datapuzz:
+  stage: test
+  image: ghcr.io/furkankirmaci/datapuzz:0.2.5
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - datapuzz-ci "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --report datapuzz-report.md
+  artifacts:
+    when: always
+    paths: [datapuzz-report.md]

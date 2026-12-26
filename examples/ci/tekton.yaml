@@ -1,0 +1,81 @@
+# Tekton, also as OpenShift Pipelines: a task that checks a clone, and a pipeline that uses it.
+# It needs no root and no rights in the cluster, and runs in the OpenShift class restricted-v2.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: datapuzz
+spec:
+  description: Fails if a change is not explained in the pieces, or if their evidence does not hold
+  params:
+    - name: target
+      description: The branch that the change goes to
+      default: main
+    - name: folder
+      description: The puzzle folder
+      default: puzzle
+  workspaces:
+    - name: source
+      description: A clone with the whole history and the target branch
+  steps:
+    - name: check
+      image: ghcr.io/furkankirmaci/datapuzz:0.2.5
+      workingDir: $(workspaces.source.path)
+      # Not in the script, where a strange name could become a command.
+      env:
+        - name: TARGET
+          value: $(params.target)
+        - name: FOLDER
+          value: $(params.folder)
+      securityContext:
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+        seccompProfile:
+          type: RuntimeDefault
+      script: |
+        #!/bin/sh
+        exec datapuzz-ci "$TARGET" -- "$FOLDER"
+---
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: check-change
+spec:
+  params:
+    - name: url
+      description: The address of the repository
+    - name: ref
+      description: The change, such as refs/heads/my-branch or refs/pull/12/head
+    - name: target
+      default: main
+  workspaces:
+    - name: source
+  tasks:
+    - name: clone
+      # The task git-clone from the Tekton catalog must be in the namespace. In OpenShift, a cluster resolver can find it.
+      taskRef:
+        name: git-clone
+      workspaces:
+        - name: output
+          workspace: source
+      params:
+        - name: url
+          value: $(params.url)
+        - name: depth
+          value: "0"
+        - name: refspec
+          value: "$(params.ref):refs/heads/change refs/heads/$(params.target):refs/remotes/origin/$(params.target)"
+        - name: revision
+          value: change
+    - name: datapuzz
+      runAfter: [clone]
+      taskRef:
+        name: datapuzz
+      workspaces:
+        - name: source
+          workspace: source
+      params:
+        - name: target
+          value: $(params.target)

@@ -1,0 +1,18 @@
+# Azure Pipelines: checks pull requests.
+# For Azure Repos, add this pipeline to the branch policy of main as "Build validation". `pr` counts only for GitHub.
+trigger: none
+pr: [main]
+pool:
+  vmImage: ubuntu-latest
+steps:
+  - checkout: self
+    fetchDepth: 0
+  - script: |
+      docker run --rm --user "$(id -u):0" -v "$PWD:/work" ghcr.io/furkankirmaci/datapuzz:0.2.5 \
+        datapuzz-ci "${TARGET#refs/heads/}" --report datapuzz-report.md
+    displayName: datapuzz
+    env:
+      TARGET: $(System.PullRequest.TargetBranch)
+  - script: if [ -f datapuzz-report.md ]; then echo "##vso[task.uploadsummary]$PWD/datapuzz-report.md"; fi
+    displayName: Show the report
+    condition: succeededOrFailed()
