@@ -144,7 +144,7 @@ that you can keep elsewhere. If two branches both added to the record, take the 
 
 ## Use pieces in your own program
 
-From Python, or anylanguage that can start a command and read JSON. This needs the installed `datapuzz` command, there
+From Python, or any language that can start a command and read JSON. This needs the installed `datapuzz` command, there
 is no Python package:
 
 ```python

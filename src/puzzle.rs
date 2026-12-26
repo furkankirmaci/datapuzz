@@ -342,10 +342,11 @@ impl Puzzle {
     }
 
     /// Who gave the work, and so says when it is done: the authors of the tasks that come from no other piece.
-    /// Each writes a result, or agrees with one.
+    /// Each writes a result, or agrees with one. `datapuzz init` also leaves a task, which never ends.
     fn no_result(&self) -> Vec<Gap<'_>> {
         let results: Vec<&Piece> = self.live().filter(|p| p.intent == Intent::Result).collect();
-        let tasks = self.live().filter(|p| p.intent == Intent::Task && p.links.is_empty());
+        let tasks =
+            self.live().filter(|p| p.intent == Intent::Task && p.links.is_empty() && p.by != "datapuzz");
         let leads: BTreeSet<&str> = tasks.map(|p| p.by.as_str()).collect();
         if leads.is_empty() && results.is_empty() {
             return vec![Gap::NoResult { lead: None, others: vec![] }];
@@ -553,6 +554,10 @@ mod tests {
             open(&[("goal", &task), ("r", &result("bob"))]),
             ["ann must write a result, or agree with r"]
         );
+        // The task from `datapuzz init` waits for nobody.
+        let setup = piece("by: datapuzz\nintent: task");
+        assert_eq!(open(&[("setup", &setup), ("goal", &task)]), ["ann must write a result"]);
+        assert_eq!(open(&[("setup", &setup), ("goal", &task), ("r", &result("ann"))]), [""; 0]);
         // A task of one's own does not help.
         let own = piece("by: bob\nintent: task");
         assert_eq!(open(&[("goal", &task), ("own", &own), ("r", &result("bob"))]).len(), 1);
