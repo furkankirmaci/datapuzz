@@ -1,4 +1,4 @@
-# A tag such as v0.2.0 builds the programs and puts them on the releases page.
+# A tag such as v0.2.0 builds the programs and puts them on the releases page. Then the README gets the version.
 name: Release
 on:
   push:
@@ -28,6 +28,7 @@ jobs:
       - run: cargo build --locked --release --target "$TARGET"
       - name: Pack
         run: |
+          sh .github/readme-version.sh "${GITHUB_REF_NAME#v}"
           mkdir out
           cp LICENSE README.md GUIDE.md target/"$TARGET"/release/datapuzz* out/
           rm -f out/*.d out/*.pdb
@@ -54,3 +55,20 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes datapuzz-* SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
+  readme:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: sh .github/readme-version.sh "${GITHUB_REF_NAME#v}"
+      - name: Commit if it changed
+        run: |
+          git diff --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Show version ${GITHUB_REF_NAME#v} in the README" README.md
+          git push origin main
