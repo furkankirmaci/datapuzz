@@ -102,7 +102,7 @@ missing  the lead must write a result
 |---|---|
 | `datapuzz init [DIR] [--optional]` | Create the folder with the guide, and make agents use it |
 | `datapuzz run AUTHOR COMMAND` | Run an agent, and take over only what it says in pieces |
-| `datapuzz check [DIR] [--review] [--wait SECONDS]` | List mistakes and gaps, with `--review` also unreviewed claims. The exit code is 1 if there are mistakes, so it works in CI |
+| `datapuzz check [DIR] [--review] [--wait SECONDS]` | List mistakes and gaps, with `--review` also unreviewed claims. The exit code is 1 if there are mistakes or no pieces, so it works in CI |
 | `datapuzz report [DIR]` | One page for people, as Markdown |
 | `datapuzz seal [DIR]` | Put new pieces into the record |
 | `datapuzz read [DIR]` | All current pieces at once, with what is in doubt first. Saves an agent from opening every file |
@@ -118,6 +118,9 @@ missing  the lead must write a result
 - **Any agent that commits** is stopped by the git hook `pre-commit`. That applies to people too, who can commit with
   `--no-verify`.
 - `AGENTS.md` and `CLAUDE.md` tell agents the rule.
+
+List generated files, such as `__pycache__/` or `target/`, in `.gitignore`. Otherwise they count as changes that no piece
+names, and block the commit.
 
 Existing files are added to, not replaced. Git hooks are not part of a clone, so run `datapuzz init` in each. Use
 `datapuzz init --optional` to force nobody.

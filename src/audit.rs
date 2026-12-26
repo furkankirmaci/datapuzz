@@ -46,6 +46,10 @@ pub struct Audit {
 
 pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
     let mut out = Audit { puzzle: Puzzle::load(dir, root)?, ..Audit::default() };
+    // A wrong path must not look like a passed audit.
+    if out.puzzle.pieces.is_empty() && out.puzzle.problems.is_empty() {
+        bail!("no pieces (NAME.puzz.md) in {}. Is it the right folder?", dir.display());
+    }
     let base = root.unwrap_or(Path::new("."));
     // Before the tests, which can leave files behind.
     if let Some(since) = &rules.since {
@@ -367,6 +371,7 @@ mod tests {
             );
             fs::write(dir.join(format!("{name}.puzz.md")), text).unwrap();
         };
+        assert!(audit(&dir, Some(&root), &Rules::default()).is_err(), "there are no pieces");
         fs::write(root.join("a.txt"), "old").unwrap();
         git(&root, &["init", "-q"]).unwrap();
         git(&root, &["add", "."]).unwrap();
