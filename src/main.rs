@@ -6,8 +6,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
+use datapuzz::audit;
+use datapuzz::piece::Piece;
 use datapuzz::piece::Rel;
 use datapuzz::puzzle::Puzzle;
+use datapuzz::sign::{self, Signers};
 
 /// Objects that AI agents share as Markdown files, and that fit together like a puzzle.
 #[derive(Parser)]
@@ -37,6 +40,38 @@ enum Command {
         /// First wait up to this many seconds for a file in the folder to change
         #[arg(long, default_value_t = 0)]
         wait: u64,
+        /// Run this command if a piece names it as a test. Must match word for word. Can be repeated
+        #[arg(long, value_name = "COMMAND")]
+        run: Vec<String>,
+        /// Require signatures that match this file, which `datapuzz key` makes the lines for
+        #[arg(long, value_name = "FILE")]
+        signers: Option<PathBuf>,
+        /// Also report hidden text, and new or changed files that no piece names. Needs git
+        #[arg(long)]
+        strict: bool,
+        /// With --strict, compare with this git revision
+        #[arg(long, value_name = "REVISION", default_value = "HEAD", requires = "strict")]
+        since: String,
+    },
+    /// Print all current pieces, short, with what is in doubt and what is missing
+    Read {
+        #[arg(default_value = "puzzle")]
+        dir: PathBuf,
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// Make a private key for an author, and print the line for the signers file
+    Key {
+        /// The name that the author writes in 'by'
+        author: String,
+        /// Where to write the private key. Keep it away from the other agents
+        file: PathBuf,
+    },
+    /// Sign pieces with a private key
+    Sign {
+        key: PathBuf,
+        #[arg(required = true)]
+        pieces: Vec<PathBuf>,
     },
     /// List the pieces that stand, one line each, with a warning on those in doubt
     List {
@@ -65,6 +100,16 @@ fn snapshot(dir: &Path) -> Result<BTreeMap<PathBuf, (u64, SystemTime)>> {
         .collect()
 }
 
+/// `name (intent by author, confidence) -> targets`
+fn headline(p: &Piece) -> String {
+    let links: BTreeSet<_> = [Rel::Answers, Rel::BasedOn].into_iter().flat_map(|r| p.targets(r)).collect();
+    let links: Vec<_> = links.into_iter().collect();
+    let confidence = p.confidence.as_deref().map(|c| format!(", {c}")).unwrap_or_default();
+    let to = if links.is_empty() { String::new() } else { format!(" -> {}", links.join(", ")) };
+    let intent = format!("{:?}", p.intent).to_lowercase();
+    format!("{} ({intent} by {}{confidence}){to}", p.name, p.by)
+}
+
 fn main() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Init { dir } => {
@@ -76,12 +121,24 @@ fn main() -> Result<ExitCode> {
             fs::write(&guide, include_str!("../GUIDE.md"))?;
             println!("Created {}. Tell your agents to read it.", guide.display());
         }
-        Command::Check { dir, root, review, wait } => {
+        Command::Check { dir, root, review, wait, run, signers, strict, since } => {
             let (before, end) = (snapshot(&dir)?, Instant::now() + Duration::from_secs(wait));
             while Instant::now() < end && snapshot(&dir)? == before {
                 std::thread::sleep(Duration::from_millis(500));
             }
-            let puzzle = Puzzle::load(&dir, root.as_deref())?;
+            let mut puzzle = Puzzle::load(&dir, root.as_deref())?;
+            let quotes = puzzle.quotes;
+            let base = root.as_deref().unwrap_or(Path::new("."));
+            // Before the tests, which can leave files behind.
+            let unseen = if strict { audit::unseen(&dir, base, &since)? } else { vec![] };
+            let (failed, skipped) = audit::run_tests(puzzle.live(), &run, base);
+            puzzle.problems.extend(failed);
+            if let Some(file) = &signers {
+                let text =
+                    fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))?;
+                let bad = Signers::parse(&text)?.check(&dir, puzzle.pieces.values());
+                puzzle.problems.extend(bad);
+            }
             for (name, problem) in &puzzle.problems {
                 println!("mistake  {name}: {problem}");
             }
@@ -89,8 +146,14 @@ fn main() -> Result<ExitCode> {
             for gap in &gaps {
                 println!("missing  {gap}");
             }
-            println!("{} quotes found in their files", puzzle.quotes);
-            if !puzzle.problems.is_empty() {
+            for what in &unseen {
+                println!("unseen   {what}");
+            }
+            for (name, command) in &skipped {
+                println!("not run  {name}: `{command}`. Read it, then allow it with --run");
+            }
+            println!("{quotes} quotes found in their files");
+            if !puzzle.problems.is_empty() || !unseen.is_empty() {
                 return Ok(ExitCode::FAILURE);
             }
             if gaps.is_empty() {
@@ -101,23 +164,51 @@ fn main() -> Result<ExitCode> {
             let puzzle = Puzzle::load(&dir, root.as_deref())?;
             for p in puzzle.live() {
                 let about = p.text.lines().chain(p.body.iter().map(|(_, t)| t.as_str())).next().unwrap_or("");
-                let links: BTreeSet<_> = p.targets(Rel::Answers).chain(p.targets(Rel::BasedOn)).collect();
-                let links: Vec<_> = links.into_iter().collect();
-                let confidence = p.confidence.as_deref().map(|c| format!(", {c}")).unwrap_or_default();
-                let to = if links.is_empty() { String::new() } else { format!(" -> {}", links.join(", ")) };
-                let intent = format!("{:?}", p.intent).to_lowercase();
-                println!(
-                    "{} ({intent} by {}{confidence}){to}: {}",
-                    p.name,
-                    p.by,
-                    about.lines().next().unwrap_or("")
-                );
+                println!("{}: {}", headline(p), about.lines().next().unwrap_or(""));
                 for other in puzzle.live().filter(|o| o.targets(Rel::Contradicts).any(|t| t == p.name)) {
                     println!("    WARNING: {} contradicts this", other.name);
                 }
             }
             for (name, problem) in &puzzle.problems {
                 println!("WARNING {name}: {problem}");
+            }
+        }
+        Command::Read { dir, root } => {
+            let puzzle = Puzzle::load(&dir, root.as_deref())?;
+            for (name, problem) in &puzzle.problems {
+                println!("mistake  {name}: {problem}");
+            }
+            for gap in puzzle.gaps(false) {
+                println!("missing  {gap}");
+            }
+            for p in puzzle.live() {
+                println!("\n# {}", headline(p));
+                for (rel, word) in [(Rel::Agrees, "agrees with"), (Rel::Contradicts, "contradicts")] {
+                    for target in p.targets(rel) {
+                        println!("{word} {target}");
+                    }
+                }
+                if !p.text.is_empty() {
+                    println!("{}", p.text);
+                }
+                for (field, text) in &p.body {
+                    println!("{field}: {text}");
+                }
+                for f in &p.fields {
+                    println!("field {}: {}", f.name, f.about);
+                }
+                for b in &p.basis {
+                    println!("- {b}");
+                }
+            }
+        }
+        Command::Key { author, file } => {
+            println!("{}", sign::new_key(&author, &file)?);
+            eprintln!("Add this line to your signers file, and keep {} secret.", file.display());
+        }
+        Command::Sign { key, pieces } => {
+            for piece in pieces {
+                println!("Created {}", sign::sign(&key, &piece)?.display());
             }
         }
         Command::Export { dir, root } => {

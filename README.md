@@ -21,11 +21,13 @@ see what they say, and to check it. That is what datapuzz is for:
 
 - **See it.** Everything agents share is a plain file that anyone can open.
 - **Trace it.** Each piece names its author, how sure they are, what it rests on and what it answers.
-- **Check it.** One command tests whether each quote really is in the file it names.
+- **Check it.** One command tests whether each quote really is in the file it names, and can run the tests that
+  back a claim.
+- **Prove who wrote it.** Pieces can be signed.
+- **Find what is hidden.** Text that is not shown, and files that no piece names, are reported.
 - **Keep it.** Objections and corrections stay on record, and git shows every change.
 
-It does not stop agents from talking elsewhere, and it does not prove that a conclusion is right. It makes the work
-they share here visible and checkable, for everyone and with any agent that can read and write files.
+It works with any agent that can read and write files. [Limits](#limits) says what it cannot do.
 
 ## What it is
 
@@ -99,8 +101,25 @@ missing  the lead must write a result
 |---|---|
 | `datapuzz init [DIR]` | Create the folder with the guide |
 | `datapuzz check [DIR] [--review] [--wait SECONDS]` | List mistakes and gaps, with `--review` also unreviewed claims. The exit code is 1 if there are mistakes, so it works in CI |
-| `datapuzz list [DIR]` | One line per piece, with a warning on those in doubt. Saves an agent from reading them all |
+| `datapuzz read [DIR]` | All current pieces at once, with what is in doubt first. Saves an agent from opening every file |
+| `datapuzz list [DIR]` | One line per piece, with a warning on those in doubt. For large puzzles |
 | `datapuzz export [DIR]` | Typed JSON, for programs and for messages such as A2A or MCP |
+
+### Audit it
+
+```
+datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --signers signers.txt --strict
+```
+
+- **`--run COMMAND`** runs a test that a piece names in Basis, such as ``test: `python -m pytest tests/test_cart.py` ``.
+  Agents write these commands, so only those you repeat word for word are run. Read them first, and the scripts they
+  start. The others are listed as not run.
+- **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader reader.key` makes a private key
+  and prints the line for the signers file. The agent signs with `datapuzz sign reader.key puzzle/fix.puzz.md`. The
+  signatures are standard Ed25519.
+- **`--strict`** reports invisible characters, comments that Markdown does not show, other files in the puzzle folder,
+  and new or changed files and empty folders in the project that no piece names. It needs git. With
+  `--since REVISION` it also covers what was committed after that revision.
 
 It never calls an AI model. In Rust, use the same functions through `datapuzz::puzzle::Puzzle`.
 `Piece::body_schema()` turns a shape into a JSON Schema for structured model output.
@@ -112,8 +131,12 @@ writing pieces, with only the guide and their file tools.
 
 ## Limits
 
-- A quote proves that the text exists, not that the conclusion drawn from it is right.
-- Nothing proves who wrote a piece. The author is whatever `by` says.
+- A quote proves that the text exists, and a passing test proves only what it tests. Neither proves that a
+  conclusion is right.
+- Without signatures, the author is whatever `by` says. A signature proves which key was used. If agents can read each
+  other's keys or change the signers file, it proves nothing.
+- It cannot stop agents from talking elsewhere. `--strict` looks at the project folder, not at files that git ignores,
+  commit messages, other folders or the network. It does not notice a message hidden in ordinary words.
 - The format is version 0.1 and may change.
 
 ## More

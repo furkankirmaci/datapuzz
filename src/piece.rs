@@ -1,5 +1,7 @@
 //! One piece: a Markdown file that says what it is, why to believe it, and what it connects to.
 
+use std::fmt;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -54,8 +56,21 @@ pub enum Basis {
         file: String,
         quote: String,
     },
+    /// A command that succeeds if the claim holds.
+    Test(String),
     Inference(String),
     Assumption(String),
+}
+
+impl fmt::Display for Basis {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Basis::Quote { file, quote, .. } => write!(f, "{file}: \"{quote}\""),
+            Basis::Test(command) => write!(f, "test: `{command}`"),
+            Basis::Inference(text) => f.write_str(text),
+            Basis::Assumption(text) => write!(f, "assumption: {text}"),
+        }
+    }
 }
 
 /// A hole that another piece can fill.
@@ -180,6 +195,10 @@ fn parse_basis(item: &str) -> Result<Basis, String> {
         return Err(format!("basis '{item}' must look like: source FILE: \"exact quote\""));
     }
     Ok(match item.split_once(':') {
+        // Without quotation marks it is a sentence about a test.
+        Some(("test", text)) if unquote(text).is_some() => {
+            Basis::Test(unquote(text).unwrap_or_default().into())
+        }
         Some(("assumption", text)) => Basis::Assumption(text.trim().into()),
         Some(("inference", text)) => Basis::Inference(text.trim().into()),
         _ => Basis::Inference(item.into()),

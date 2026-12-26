@@ -31,7 +31,8 @@ In Basis and Needs each line is an item, with or without `- `, and an indented l
 - **Basis:** `source FILE: "QUOTE"` is a quote. So are `tool FILE: "QUOTE"` and `FILE: "QUOTE"` if `FILE` has no
   spaces and contains `.` or `/`. A remark in parentheses can follow `FILE`. `tool` marks saved tool output. Backticks can stand in place of the quotation
   marks, and a remark can follow. The quote must be found in the file, where every run of whitespace counts as
-  one space. One item can hold several quotes. `FILE` is a relative path inside the project, without `..`. `assumption: TEXT` is not verified. Any
+  one space. One item can hold several quotes. `FILE` is a relative path inside the project, without `..`. ``test: `COMMAND` `` is a command that
+  succeeds, with exit code 0, if the claim holds. `assumption: TEXT` is not verified. Any
   other item is reasoning, but one that starts with `source ` must be a quote.
 - **Needs:** `NAME: TEXT` or `NAME (FROM): TEXT`. `FROM` is the shape that the answer must have or, if no shape
   has that name, who is asked. Names are unique in the piece. `TEXT: TEXT` asks whoever the
@@ -66,6 +67,21 @@ these gaps:
 - **unreviewed**, only if reviews are asked for: no live piece by another author agrees with, contradicts or is
   based on a live `shape`, `finding`, `decision` or `result`;
 - **no result:** there is no live piece with intent `result`.
+
+## Tests
+
+A program runs a test only if a person allowed exactly that command. The current folder is then the one that
+quoted paths start from, and the shell is `sh`, or `cmd` on Windows. A test that fails is a mistake in the piece.
+
+## Signatures
+
+The signature of `NAME.puzz.md` is in `NAME.puzz.md.sig`: an Ed25519 signature (RFC 8032) as 128 hexadecimal
+digits. The signed bytes are `datapuzz-signature-v1`, a line end, `NAME`, a line end, and the text of the piece in
+UTF-8. Every line end is a single `\n`.
+
+A signers file has one `PUBLIC_KEY AUTHOR` per line, with the key as 64 hexadecimal digits. `AUTHOR` is the
+value of `by`, and an author can have several keys. Lines that start with `#` are ignored. If signatures are asked
+for, every piece must have one from a key of its author.
 
 ## Export
 

@@ -315,6 +315,7 @@ impl Puzzle {
                     Basis::Quote { tool, file, quote } => {
                         json!({"kind": if *tool { "tool" } else { "source" }, "file": file, "quote": quote})
                     }
+                    Basis::Test(command) => json!({"kind": "test", "command": command}),
                     Basis::Inference(text) => json!({"kind": "inference", "text": text}),
                     Basis::Assumption(text) => json!({"kind": "assumption", "text": text}),
                 })
