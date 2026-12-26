@@ -7,6 +7,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::hidden::Fence;
+
 /// Every piece is a file named `NAME.puzz.md`.
 pub const EXTENSION: &str = ".puzz.md";
 
@@ -369,9 +371,9 @@ impl Piece {
         }
 
         let mut sections: Vec<(String, String)> = vec![(String::new(), String::new())];
-        let (mut now, mut code) = (0, false);
+        let (mut now, mut fence) = (0, Fence::default());
         for line in rest.lines() {
-            code ^= line.trim_start().starts_with("```");
+            let code = fence.covers(line);
             if let (false, Some(title)) = (code, section_name(line)) {
                 now = match sections.iter().position(|(t, _)| t == title) {
                     Some(_) if shape.is_some() && !RESERVED.contains(&title) => {

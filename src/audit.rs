@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::hidden::hidden_text;
 use crate::piece::{Basis, EXTENSION, Intent, Rel};
 use crate::policy::{self, Policy};
 use crate::puzzle::Puzzle;
@@ -247,11 +248,6 @@ pub(crate) fn is_private_key(path: &Path) -> bool {
     read.is_ok() && start == KEY_LABEL.as_bytes()
 }
 
-fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-        | '\u{feff}' | '\u{fe00}'..='\u{fe0d}' | '\u{e0000}'..='\u{e01ef}')
-}
-
 /// Claims that no passing test backs. A finding or objection needs a test of its own. A decision or
 /// result can also rest on claims that all have one.
 pub fn untested(puzzle: &Puzzle, passed: &dyn Fn(&str) -> bool) -> Notes {
@@ -275,30 +271,6 @@ pub fn untested(puzzle: &Puzzle, passed: &dyn Fn(&str) -> bool) -> Notes {
     }
     let open = puzzle.live().filter(|p| p.intent.is_claim() && !good.contains(p.name.as_str()));
     open.map(|p| (p.name.clone(), "no passing test backs this claim".into())).collect()
-}
-
-/// Text that people do not see when the Markdown is rendered, or do not see at all.
-pub(crate) fn hidden_text(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut code = false;
-    for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-        let mut add = |what: &str| out.push(format!("line {} has {what}", n + 1));
-        if let Some(c) = line.chars().find(|c| is_invisible(*c)) {
-            add(&format!("an invisible character (U+{:04X})", c as u32));
-        }
-        code ^= line.trim_start().starts_with("```");
-        if code {
-            continue;
-        }
-        // An odd number of backticks before it means that it is shown as code.
-        if line.find("<!--").is_some_and(|i| line[..i].matches('`').count() % 2 == 0) {
-            add("an HTML comment, which is not shown");
-        }
-        if line.trim_start().starts_with('[') && line.contains("]: ") {
-            add("a link definition, which is not shown");
-        }
-    }
-    out
 }
 
 /// Whether `text` has `path` as a whole, and not as a part of a longer path.
@@ -356,7 +328,11 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
     for name in &names {
         if let Some(piece) = name.strip_suffix(EXTENSION) {
             let text = fs::read_to_string(dir.join(name)).unwrap_or_default();
-            out.extend(hidden_text(&text).into_iter().map(|h| format!("{piece}: {h}")));
+            let list = hidden_text(&text).into_iter().map(|h| format!("{piece}: {h}"));
+            // A recorded piece cannot be corrected any more. So one from before is a note, not a mistake.
+            let before = || git(dir, &["show", "--end-of-options", &format!("{since}:./{name}")]);
+            let same = |old: Vec<String>| old.concat().replace("\r\n", "\n") == text.replace("\r\n", "\n");
+            if list.len() > 0 && before().is_ok_and(same) { notes.extend(list) } else { out.extend(list) }
         } else if name != "README.md"
             && name != record::FILE
             && !name.strip_suffix(".sig").is_some_and(|n| names.contains(n))
@@ -442,18 +418,6 @@ mod tests {
 
     fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
         changes(dir, root, since, &Policy::default()).map(|c| c.0)
-    }
-
-    #[test]
-    fn hidden_text_is_found() {
-        let none: [&str; 0] = [];
-        assert_eq!(
-            hidden_text("\u{feff}plain é 🧩 ✔\u{fe0f}\n`<!-- x -->`\n```\n<!-- x\n```\n- [a](b): c"),
-            none
-        );
-        for bad in ["a\u{200b}b", "x <!-- psst -->", "[//]: # (psst)", "a\u{e0041}"] {
-            assert_eq!(hidden_text(bad).len(), 1, "{bad}");
-        }
     }
 
     #[test]
@@ -607,6 +571,16 @@ mod tests {
         git(&root, &[&commit[..], &["commit", "-qm", "y"]].concat()).unwrap();
         write("named.txt", "2");
         assert!(unseen(&dir, &root, "HEAD").unwrap().iter().any(|f| f.starts_with("named.txt")));
+        // Hidden text in a new piece is a mistake. Once it is there, nobody can correct it, so it is a note.
+        write("puzzle/h.puzz.md", "named.txt <p hidden>psst</p>");
+        let hidden = |since: &str| {
+            let (out, notes) = changes(&dir, &root, since, &Policy::default()).unwrap();
+            [out, notes].map(|l| l.iter().filter(|f| f.starts_with("h: line 1 has HTML")).count())
+        };
+        assert_eq!(hidden("HEAD"), [1, 0]);
+        git(&root, &["add", "."]).unwrap();
+        git(&root, &[&commit[..], &["commit", "-qm", "z"]].concat()).unwrap();
+        assert_eq!((hidden("HEAD"), hidden("HEAD~1")), ([0, 1], [1, 0]));
         fs::remove_dir_all(&root).unwrap();
     }
 }

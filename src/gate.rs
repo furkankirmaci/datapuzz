@@ -8,7 +8,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::audit::{git, hidden_text, is_private_key, mentions, private_dir, shell};
+use crate::audit::{git, is_private_key, mentions, private_dir, shell};
+use crate::hidden::hidden_text;
 use crate::piece::EXTENSION;
 use crate::policy::Policy;
 use crate::puzzle::Puzzle;
@@ -127,6 +128,8 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         bail!("there is no folder {dir}");
     }
 
+    // Read first, so that a wrong key does not turn up when the work is already taken over.
+    let key = key.map(sign::read_key).transpose()?;
     // From the real project, before the agent starts.
     let policy = Policy::load(root)?;
     let paths = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
@@ -265,7 +268,7 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
             fs::remove_file(&to)?;
         }
     }
-    if let Some(key) = key {
+    if let Some(key) = &key {
         for path in &own {
             sign::sign(key, &root.join(path))?;
         }
@@ -422,6 +425,20 @@ mod tests {
         sign::new_key("ann", &root.join("ann.key")).unwrap();
         let error = run(&root, "puzzle", "ann", None, "exit 0").unwrap_err();
         assert!(error.to_string().contains("private key"), "{error}");
+        fs::remove_file(root.join("ann.key")).unwrap();
+
+        // The agent does not even start with a key that cannot be read.
+        for (file, text) in [("missing.key", None), ("wrong.key", Some("x"))] {
+            let key = root.with_extension(file);
+            if let Some(text) = text {
+                fs::write(&key, text).unwrap();
+            }
+            let started = root.with_extension("started");
+            let command = format!("echo x > \"{}\"", started.display());
+            assert!(run(&root, "puzzle", "ann", Some(&key), &command).is_err());
+            assert!(!started.exists(), "{file}");
+            let _ = fs::remove_file(&key);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

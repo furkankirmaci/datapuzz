@@ -58,11 +58,15 @@ fn signature_path(piece: &Path) -> PathBuf {
     path.into()
 }
 
-/// Signs a piece. The signature goes into a file beside it, which is returned.
-pub fn sign(key: &Path, piece: &Path) -> Result<PathBuf> {
+/// Reads a private key that `new_key` wrote.
+pub fn read_key(key: &Path) -> Result<SigningKey> {
     let text = fs::read_to_string(key).with_context(|| format!("cannot read {}", key.display()))?;
     let seed = text.trim().strip_prefix(KEY_LABEL).and_then(from_hex);
-    let key = SigningKey::from_bytes(&seed.with_context(|| format!("{} is not a key", key.display()))?);
+    Ok(SigningKey::from_bytes(&seed.with_context(|| format!("{} is not a key", key.display()))?))
+}
+
+/// Signs a piece. The signature goes into a file beside it, which is returned.
+pub fn sign(key: &SigningKey, piece: &Path) -> Result<PathBuf> {
     let file = piece.file_name().unwrap_or_default().to_string_lossy();
     let name = file.strip_suffix(EXTENSION).with_context(|| format!("{file} is not a piece"))?;
     let text = fs::read_to_string(piece).with_context(|| format!("cannot read {}", piece.display()))?;
@@ -151,9 +155,9 @@ mod tests {
             signers.problem(&Piece::parse(name, text).unwrap(), text, signature.as_deref())
         };
         assert_eq!(check("q", TEXT).unwrap(), "is not signed");
-        sign(&bob, &file).unwrap();
+        sign(&read_key(&bob).unwrap(), &file).unwrap();
         assert!(check("q", TEXT).unwrap().contains("not from ann"));
-        sign(&ann, &file).unwrap();
+        sign(&read_key(&ann).unwrap(), &file).unwrap();
         assert_eq!(check("q", TEXT), None);
         assert_eq!(check("q", &TEXT.replace('\n', "\r\n")), None);
         assert!(check("q", &TEXT.replace("a: b", "a: c")).is_some());

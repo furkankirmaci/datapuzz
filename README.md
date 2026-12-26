@@ -272,9 +272,9 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
 - **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader ../reader.key` makes a private key
   and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign ../reader.key
   puzzle/fix.puzz.md`. The signatures are standard Ed25519.
-- **`--strict`** reports invisible characters, comments that Markdown does not show, other files in the puzzle folder,
-  and new or changed files and empty folders in the project that no new piece names. It needs git. With
-  `--since REVISION` it also covers what was committed after that revision.
+- **`--strict`** reports invisible characters, HTML, link titles and other text that Markdown does not show, other files
+  in the puzzle folder, and new or changed files and empty folders in the project that no new piece names. It needs
+  git. With `--since REVISION` it also covers what was committed after that revision.
 
 `datapuzz report` takes the same options and prints one page for people: the result, how it was reached, who objected,
 and what nobody verified.
@@ -309,7 +309,8 @@ writing pieces, with only the guide and their file tools.
   to other folders or use the network can still talk there, and could read a key. To prevent that, let the command
   start the agent in a container or under another user. `env` keeps secrets out of its environment, not out of files. `--strict` alone only reports, and does not look at files that
   git ignores or at commit messages.
-- Nothing here notices a message hidden in ordinary words.
+- Nothing here notices a message hidden in ordinary words, in the address of a link, in a picture or in the kind and
+  number of spaces.
 - The file format has its own version, 0.1, and may change.
 
 ## More

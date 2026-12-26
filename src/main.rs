@@ -350,6 +350,7 @@ fn main() -> Result<ExitCode> {
             eprintln!("Add this line to your signers file, and keep {} secret.", file.display());
         }
         Command::Sign { key, pieces } => {
+            let key = sign::read_key(&key)?;
             for piece in pieces {
                 println!("Created {}", sign::sign(&key, &piece)?.display());
             }
