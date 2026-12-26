@@ -24,7 +24,7 @@ see what they say, and to check it. That is what datapuzz is for:
 - **Check it.** One command tests whether each quote really is in the file it names, and can run the tests that
   back a claim.
 - **Prove who wrote it.** Pieces can be signed.
-- **Find what is hidden.** Text that is not shown, and files that no piece names, are reported.
+- **Keep out what is hidden.** An agent can be run so that only what it says in pieces reaches the project.
 - **Keep it.** Objections and corrections stay on record, and git shows every change.
 
 It works with any agent that can read and write files. [Limits](#limits) says what it cannot do.
@@ -105,20 +105,40 @@ missing  the lead must write a result
 | `datapuzz list [DIR]` | One line per piece, with a warning on those in doubt. For large puzzles |
 | `datapuzz export [DIR]` | Typed JSON, for programs and for messages such as A2A or MCP |
 
+### Make it mandatory
+
+```
+datapuzz run code_reader "claude -p 'You are code_reader. Read puzzle/README.md and work on the goal.'" --key reader.key
+```
+
+This starts any agent in a private copy of the project, without the git history. When it ends, its work is taken over
+only if
+
+- it wrote at least one piece, without mistakes and under its own name;
+- its new pieces name every file and folder that it created, changed or deleted;
+- nothing is hidden in the pieces, and it did not touch the pieces of others.
+
+Otherwise nothing is taken over, and you see why. With `--key` the pieces are signed after these checks, so the agent
+never needs the key. Start it in the top folder of a git repository.
+
+In CI, `datapuzz check puzzle --strict --since origin/main` blocks changes that no new piece names.
+
 ### Audit it
 
 ```
-datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --signers signers.txt --strict
+datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --signers signers.txt --strict
 ```
 
 - **`--run COMMAND`** runs a test that a piece names in Basis, such as ``test: `python -m pytest tests/test_cart.py` ``.
   Agents write these commands, so only those you repeat word for word are run. Read them first, and the scripts they
   start. The others are listed as not run.
+- **`--tested`** requires that a test which passed backs every claim. A decision or result can also rest on claims that
+  all have one.
 - **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader reader.key` makes a private key
-  and prints the line for the signers file. The agent signs with `datapuzz sign reader.key puzzle/fix.puzz.md`. The
-  signatures are standard Ed25519.
+  and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign reader.key
+  puzzle/fix.puzz.md`. The signatures are standard Ed25519.
 - **`--strict`** reports invisible characters, comments that Markdown does not show, other files in the puzzle folder,
-  and new or changed files and empty folders in the project that no piece names. It needs git. With
+  and new or changed files and empty folders in the project that no new piece names. It needs git. With
   `--since REVISION` it also covers what was committed after that revision.
 
 It never calls an AI model. In Rust, use the same functions through `datapuzz::puzzle::Puzzle`.
@@ -135,8 +155,11 @@ writing pieces, with only the guide and their file tools.
   conclusion is right.
 - Without signatures, the author is whatever `by` says. A signature proves which key was used. If agents can read each
   other's keys or change the signers file, it proves nothing.
-- It cannot stop agents from talking elsewhere. `--strict` looks at the project folder, not at files that git ignores,
-  commit messages, other folders or the network. It does not notice a message hidden in ordinary words.
+- `datapuzz run` closes the project folder as a hidden channel, not the rest of the computer. An agent that may write
+  to other folders or use the network can still talk there, and could read a key. To prevent that, let the command
+  start the agent in a container or under another user. `--strict` alone only reports, and does not look at files that
+  git ignores or at commit messages.
+- Nothing here notices a message hidden in ordinary words.
 - The format is version 0.1 and may change.
 
 ## More

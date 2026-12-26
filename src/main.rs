@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use datapuzz::audit;
+use datapuzz::gate::{self, Outcome};
 use datapuzz::piece::Piece;
 use datapuzz::piece::Rel;
 use datapuzz::puzzle::Puzzle;
@@ -43,6 +44,9 @@ enum Command {
         /// Run this command if a piece names it as a test. Must match word for word. Can be repeated
         #[arg(long, value_name = "COMMAND")]
         run: Vec<String>,
+        /// Require that a test which passed backs every claim
+        #[arg(long)]
+        tested: bool,
         /// Require signatures that match this file, which `datapuzz key` makes the lines for
         #[arg(long, value_name = "FILE")]
         signers: Option<PathBuf>,
@@ -59,6 +63,18 @@ enum Command {
         dir: PathBuf,
         #[arg(long)]
         root: Option<PathBuf>,
+    },
+    /// Run an agent in a private copy of the project, and take over only what it says in pieces
+    Run {
+        /// The name that the agent must write in 'by'
+        author: String,
+        /// The command that starts the agent, as one argument
+        command: String,
+        #[arg(long, default_value = "puzzle")]
+        dir: String,
+        /// Sign the pieces of the agent with this key
+        #[arg(long)]
+        key: Option<PathBuf>,
     },
     /// Make a private key for an author, and print the line for the signers file
     Key {
@@ -121,7 +137,7 @@ fn main() -> Result<ExitCode> {
             fs::write(&guide, include_str!("../GUIDE.md"))?;
             println!("Created {}. Tell your agents to read it.", guide.display());
         }
-        Command::Check { dir, root, review, wait, run, signers, strict, since } => {
+        Command::Check { dir, root, review, wait, run, tested, signers, strict, since } => {
             let (before, end) = (snapshot(&dir)?, Instant::now() + Duration::from_secs(wait));
             while Instant::now() < end && snapshot(&dir)? == before {
                 std::thread::sleep(Duration::from_millis(500));
@@ -132,6 +148,12 @@ fn main() -> Result<ExitCode> {
             // Before the tests, which can leave files behind.
             let unseen = if strict { audit::unseen(&dir, base, &since)? } else { vec![] };
             let (failed, skipped) = audit::run_tests(puzzle.live(), &run, base);
+            if tested {
+                let passed = |c: &str| {
+                    run.iter().any(|r| r == c) && !failed.iter().any(|(_, f)| f.contains(&format!("`{c}`")))
+                };
+                puzzle.problems.extend(audit::untested(&puzzle, &passed));
+            }
             puzzle.problems.extend(failed);
             if let Some(file) = &signers {
                 let text =
@@ -199,6 +221,16 @@ fn main() -> Result<ExitCode> {
                 }
                 for b in &p.basis {
                     println!("- {b}");
+                }
+            }
+        }
+        Command::Run { author, command, dir, key } => {
+            match gate::run(Path::new("."), &dir, &author, key.as_deref(), &command)? {
+                Outcome::Accepted(files) => files.iter().for_each(|f| println!("accepted {f}")),
+                Outcome::Rejected(problems, copy) => {
+                    problems.iter().for_each(|p| println!("rejected {p}"));
+                    println!("Nothing was taken over. The work is in {}", copy.display());
+                    return Ok(ExitCode::FAILURE);
                 }
             }
         }

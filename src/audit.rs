@@ -8,7 +8,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::piece::{Basis, EXTENSION, Piece};
+use crate::piece::{Basis, EXTENSION, Intent, Piece, Rel};
+use crate::puzzle::Puzzle;
 
 /// Notes about pieces, as (piece name, what happened).
 pub type Notes = Vec<(String, String)>;
@@ -38,21 +39,25 @@ pub fn run_tests<'a>(
     (failed, skipped)
 }
 
-fn run(command: &str, root: &Path) -> Option<String> {
+/// The command in `cmd` on Windows, and in `sh` elsewhere.
+pub(crate) fn shell(command: &str) -> Command {
     #[cfg(windows)]
-    let mut shell = {
+    {
         use std::os::windows::process::CommandExt;
         let mut shell = Command::new("cmd");
         shell.raw_arg(format!("/D /S /C \"{command}\""));
         shell
-    };
+    }
     #[cfg(not(windows))]
-    let mut shell = {
+    {
         let mut shell = Command::new("sh");
         shell.arg("-c").arg(command);
         shell
-    };
-    match shell.current_dir(root).stdin(Stdio::null()).output() {
+    }
+}
+
+fn run(command: &str, root: &Path) -> Option<String> {
+    match shell(command).current_dir(root).stdin(Stdio::null()).output() {
         Err(e) => Some(e.to_string()),
         Ok(out) if out.status.success() => None,
         Ok(out) => {
@@ -69,8 +74,33 @@ fn is_invisible(c: char) -> bool {
         | '\u{feff}' | '\u{fe00}'..='\u{fe0d}' | '\u{e0000}'..='\u{e01ef}')
 }
 
+/// Claims that no passing test backs. A finding or objection needs a test of its own. A decision or
+/// result can also rest on claims that all have one.
+pub fn untested(puzzle: &Puzzle, passed: &dyn Fn(&str) -> bool) -> Notes {
+    let mut good: BTreeSet<&str> = BTreeSet::new();
+    loop {
+        let before = good.len();
+        for p in puzzle.pieces.values().filter(|p| p.intent.is_claim()) {
+            let own = p.basis.iter().any(|b| matches!(b, Basis::Test(c) if passed(c)));
+            let mut under = p
+                .targets(Rel::BasedOn)
+                .filter(|t| puzzle.pieces.get(*t).is_some_and(|t| t.intent.is_claim()))
+                .peekable();
+            let rests = matches!(p.intent, Intent::Decision | Intent::Result) && under.peek().is_some();
+            if own || (rests && under.all(|t| good.contains(t))) {
+                good.insert(&p.name);
+            }
+        }
+        if good.len() == before {
+            break;
+        }
+    }
+    let open = puzzle.live().filter(|p| p.intent.is_claim() && !good.contains(p.name.as_str()));
+    open.map(|p| (p.name.clone(), "no passing test backs this claim".into())).collect()
+}
+
 /// Text that people do not see when the Markdown is rendered, or do not see at all.
-fn hidden_text(text: &str) -> Vec<String> {
+pub(crate) fn hidden_text(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut code = false;
     for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -94,7 +124,7 @@ fn hidden_text(text: &str) -> Vec<String> {
 }
 
 /// Whether `text` has `path` as a whole, and not as a part of a longer path.
-fn mentions(text: &str, path: &str) -> bool {
+pub(crate) fn mentions(text: &str, path: &str) -> bool {
     let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '/');
     text.match_indices(path).any(|(i, _)| {
         let (before, after) = (&text[..i], &text[i + path.len()..]);
@@ -109,7 +139,7 @@ fn mentions(text: &str, path: &str) -> bool {
     })
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<String>> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>> {
     let out = Command::new("git").arg("-C").arg(root).args(args).output().context("cannot run git")?;
     if !out.status.success() {
         bail!("git: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -137,9 +167,9 @@ fn find_empty(dir: &Path, path: &str, ignored: &BTreeSet<String>, out: &mut Vec<
 
 /// Lists what people who read the pieces would miss: hidden text in them, other files in the puzzle
 /// folder, and files and empty folders in the project that are new or changed since the git
-/// revision `since` and that no piece names. Files that git ignores are not looked at.
+/// revision `since` and that no piece since then names. Files that git ignores are not looked at.
 pub fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
-    let (mut out, mut all) = (Vec::new(), String::new());
+    let mut out = Vec::new();
     let mut names = BTreeSet::new();
     for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
         names.insert(entry?.file_name().to_string_lossy().into_owned());
@@ -148,8 +178,6 @@ pub fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
         if let Some(piece) = name.strip_suffix(EXTENSION) {
             let text = fs::read_to_string(dir.join(name)).unwrap_or_default();
             out.extend(hidden_text(&text).into_iter().map(|h| format!("{piece}: {h}")));
-            all.push_str(&text);
-            all.push('\n');
         } else if name != "README.md" && !name.strip_suffix(".sig").is_some_and(|n| names.contains(n)) {
             out.push(format!("{name}: is in the puzzle folder, but is not a piece"));
         }
@@ -177,6 +205,12 @@ pub fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
 
     let dir = fs::canonicalize(dir)?;
     let guide = include_str!("../GUIDE.md");
+    // Only new and changed pieces count. An old one can name a file, but does not tell of this change.
+    let mut said = String::new();
+    for path in paths.iter().filter(|p| p.ends_with(EXTENSION)) {
+        said.push_str(&fs::read_to_string(root.join(path)).unwrap_or_default());
+        said.push('\n');
+    }
     for path in paths {
         let full = root.join(&path);
         let parent = full.parent().and_then(|p| fs::canonicalize(p).ok());
@@ -190,9 +224,9 @@ pub fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
                 continue;
             }
         }
-        if !mentions(&all, path.trim_end_matches('/')) {
+        if !mentions(&said, path.trim_end_matches('/')) {
             let what = if path.ends_with('/') { "folder" } else { "file" };
-            out.push(format!("{path}: no piece names this new or changed {what}"));
+            out.push(format!("{path}: no new piece names this new or changed {what}"));
         }
     }
     Ok(out)
@@ -241,6 +275,23 @@ mod tests {
     }
 
     #[test]
+    fn claims_need_a_passing_test() {
+        let claim = |intent: &str, head: &str, basis: &str| {
+            format!("---\nby: a\nintent: {intent}\nconfidence: low\n{head}\n---\nx\n## Basis\n- {basis}\n")
+        };
+        let files = [
+            ("a", claim("finding", "", "test: `good`")),
+            ("b", claim("finding", "", "test: `bad`")),
+            ("end-a", claim("result", "based_on: a", "because")),
+            ("end-b", claim("result", "based_on: a, b", "because")),
+        ];
+        let files = files.into_iter().map(|(n, t)| (n.to_string(), t)).collect();
+        let puzzle = Puzzle::from_files(files, |_| None);
+        let open = untested(&puzzle, &|c| c == "good");
+        assert_eq!(open.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["b", "end-b"]);
+    }
+
+    #[test]
     fn files_outside_the_puzzle_are_found() {
         let root = std::env::temp_dir().join(format!("datapuzz-audit-{}", std::process::id()));
         let dir = root.join("puzzle");
@@ -267,6 +318,11 @@ mod tests {
         write("puzzle/README.md", "psst");
         assert!(unseen(&dir, &root, "HEAD").unwrap().iter().any(|f| f.starts_with("puzzle/README.md")));
         assert!(unseen(&dir, &root, "no-such-revision").is_err());
+        // A piece from before the change does not account for it.
+        git(&root, &["add", "."]).unwrap();
+        git(&root, &[&commit[..], &["commit", "-qm", "y"]].concat()).unwrap();
+        write("named.txt", "2");
+        assert!(unseen(&dir, &root, "HEAD").unwrap().iter().any(|f| f.starts_with("named.txt")));
         fs::remove_dir_all(&root).unwrap();
     }
 }
