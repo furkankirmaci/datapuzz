@@ -1,0 +1,179 @@
+# Reference
+
+All commands and options of `datapuzz`. The [README](../README.md) explains what it is and how to start, and
+[SPEC.md](../SPEC.md) defines the file format. `datapuzz COMMAND --help` lists the options of a command.
+
+- [Commands](#commands)
+- [What init sets up](#what-init-sets-up)
+- [Run an agent](#run-an-agent)
+- [Check evidence, tests and signatures](#check-evidence-tests-and-signatures)
+- [Rules](#rules)
+- [The record](#the-record)
+- [Use pieces in your own program](#use-pieces-in-your-own-program)
+
+## Commands
+
+| Command | |
+|---|---|
+| `datapuzz init [DIR] [--optional]` | Create the folder with the guide, and make agents use it |
+| `datapuzz run AUTHOR COMMAND` | Run an agent, and take over only what it says in pieces |
+| `datapuzz check [DIR] [--review] [--wait SECONDS]` | List mistakes and gaps, with `--review` also unreviewed claims. The exit code is 1 if there are mistakes or no pieces, so it works in CI |
+| `datapuzz report [DIR]` | One page for people, as Markdown |
+| `datapuzz seal [DIR]` | Put new pieces into the record |
+| `datapuzz read [DIR]` | All current pieces at once, with what is in doubt first. Saves an agent from opening every file |
+| `datapuzz list [DIR]` | One line per piece, with a warning on those in doubt. For large puzzles |
+| `datapuzz export [DIR]` | Typed JSON, for programs and for messages such as A2A or MCP |
+| `datapuzz key AUTHOR FILE` | Make a private key, and print the line for the signers file |
+| `datapuzz sign KEY PIECE...` | Sign pieces with a private key |
+
+`DIR` is `puzzle` if you leave it out.
+
+## What init sets up
+
+`datapuzz init` in a git repository makes agents use the format:
+
+- **Claude Code** cannot end its turn, and neither can its sub-agents, while a changed file is not named in a new piece
+  (hooks in `.claude/settings.json`).
+- **Any agent that commits** is stopped by the git hook `pre-commit`. That applies to people too, who can commit with
+  `--no-verify`.
+- `AGENTS.md` and `CLAUDE.md` tell agents the rule.
+
+List generated files, such as `__pycache__/` or `target/`, in `.gitignore`. Otherwise they count as changes that no piece
+names, and block the commit.
+
+Existing files are added to, not replaced. Git hooks are not part of a clone, so run `datapuzz init` in each. Use
+`datapuzz init --optional` to force nobody.
+
+## Run an agent
+
+```
+datapuzz run code_reader "python my_agent.py" --key ../reader.key
+```
+
+The command can start any agent. It runs in a private copy of the project, without the git history. When it ends, its
+work is taken over only if
+
+- it wrote at least one piece, without mistakes and under its own name;
+- its new pieces name every file and folder that it created, changed or deleted;
+- nothing is hidden in the pieces, and it did not touch the pieces of others;
+- it did not touch the files that control agents and checks, or whatever else [your rules](#rules) protect.
+
+Otherwise nothing is taken over, and you see why. Accepted pieces go into the record. Start the command in the top folder of a git
+repository.
+
+With `--key` the pieces are signed after these checks, so the agent never needs the key. A key that cannot be read stops
+`run` before the agent starts. Keep keys outside the project: `run` does not start either if the agent would get one.
+
+[container/](../container) has a ready setup for Docker. The agent sees only the copy of the project, and reaches only the
+addresses in `allowed-hosts`:
+
+```
+datapuzz run code_reader "docker compose -f /full/path/to/container/compose.yml run --rm -T agent claude -p \"Work on the goal in puzzle\" --permission-mode acceptEdits" --key ../reader.key
+```
+
+## Check evidence, tests and signatures
+
+```
+datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --signers signers.txt --strict
+```
+
+- **`--run COMMAND`** runs a test that a piece names in Basis, such as ``test: `python -m pytest tests/test_cart.py` ``.
+  Agents write these commands, so only those you repeat word for word are run. Read them first, and the scripts they
+  start. The others are listed as not run.
+- **`--tests`** runs the tests that [your rules](#rules) allow.
+- **`--tested`** requires that a test which passed backs every claim. A decision or result can also rest on claims that
+  all have one.
+- **`--before REVISION`** does not count tests that also pass in that revision, so a test that always passes proves
+  nothing. Use it when the claims are about a change.
+- **`--json`** prints the outcome for programs. **`--report FILE`** also adds the report for people to a file.
+- **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader ../reader.key` makes a private key
+  and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign ../reader.key
+  puzzle/fix.puzz.md`. The signatures are standard Ed25519.
+- **`--strict`** reports invisible characters, HTML, link titles and other text that Markdown does not show, other files
+  in the puzzle folder, and new or changed files and empty folders in the project that no new piece names. It needs
+  git. With `--since REVISION` it also covers what was committed after that revision.
+
+`datapuzz report` takes the same options and prints one page for people: the result, how it was reached, who objected,
+and what nobody verified.
+
+## Rules
+
+All of this is optional. Put `datapuzz.json` into the top folder of the project, with only the lines you need:
+
+```json
+{
+  "ignore": ["**/*.lock", "dist/"],
+  "agents": { "code_reader": [], "fixer": ["src/", "tests/"], "*": ["docs/"] },
+  "protect": [".github/", "**/AGENTS.md", "migrations/"],
+  "tests": ["python -m pytest tests/test_cart.py"],
+  "signers": "signers.txt",
+  "env": ["ANTHROPIC_API_KEY"],
+  "timeout": 900
+}
+```
+
+| Key | |
+|---|---|
+| `ignore` | Changed files that no piece has to name |
+| `agents` | What each author may change through `datapuzz run`, besides its pieces. `*` is everybody else |
+| `protect` | What no agent may change through `datapuzz run`. Without it: `.claude/`, `.github/`, `.githooks/`, `AGENTS.md` and `CLAUDE.md`. `datapuzz.json` and the signers file are always protected |
+| `tests` | Tests that `check --tests` runs. Without `--tests` none of them runs, because the project may be from a stranger |
+| `signers` | The file with the public keys. Every piece then needs a signature |
+| `env` | The only environment variables that agents and tests get, besides basic ones such as `PATH`. Without it they get all, with every secret in them |
+| `timeout` | Seconds after which an agent or a test is stopped |
+
+`*` stands for anything within one folder, `**` also for folders, and `dir/` for all in it. With `--strict`, the rules and
+the signers file are taken from the older revision, so nobody can loosen them for their own change. New rules count once
+they are committed or, in a pull request, merged.
+
+Pieces can carry your own header values, such as `x_model: opus` or `x_ticket: 42`. Programs get them from `export`.
+
+## The record
+
+`datapuzz seal` adds new pieces to `puzzle/record.log`. The git hook and `datapuzz run` do that by themselves. Each line
+has the hash of the line before, of the piece and of the files that it quotes. So `check` notices if
+
+- a recorded piece was changed or removed. To correct one, write a new piece that `replaces` it;
+- a quoted file has changed since. The claim is then marked as dated, not as wrong. The same goes for a new piece whose
+  quote is still in the last commit, because another agent may already have fixed the line.
+
+Someone could still write a whole new record. `--strict` compares it with the one in git, and `seal` prints a `head`
+that you can keep elsewhere. If two branches both added to the record, take the one from the main branch and run
+`datapuzz seal` again.
+
+## Use pieces in your own program
+
+From Python, or anylanguage that can start a command and read JSON. This needs the installed `datapuzz` command, there
+is no Python package:
+
+```python
+import json, subprocess
+
+out = subprocess.run(["datapuzz", "export", "puzzle"],
+                     capture_output=True, text=True, encoding="utf-8", check=True).stdout
+for piece in json.loads(out)["pieces"]:
+    print(piece["by"], piece["intent"], piece["text"])
+```
+
+From Rust, as a library:
+
+```toml
+[dependencies]
+anyhow = "1"
+datapuzz = { git = "https://github.com/furkankirmaci/datapuzz" }
+```
+
+```rust
+use std::path::Path;
+use datapuzz::puzzle::Puzzle;
+
+fn main() -> anyhow::Result<()> {
+    let puzzle = Puzzle::load(Path::new("puzzle"), None)?;
+    for piece in puzzle.live() {
+        println!("{}: {}", piece.by, piece.text);
+    }
+    Ok(())
+}
+```
+
+`Piece::body_schema()` turns a shape into a JSON Schema for structured model output.
