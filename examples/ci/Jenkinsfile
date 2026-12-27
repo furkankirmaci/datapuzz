@@ -5,7 +5,7 @@
 // Do not turn on shallow clones.
 pipeline {
   agent {
-    docker { image 'ghcr.io/furkankirmaci/datapuzz:0.2.9' }
+    docker { image 'ghcr.io/furkankirmaci/datapuzz:0.2.10' }
   }
   stages {
     stage('datapuzz') {
