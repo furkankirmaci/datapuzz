@@ -272,7 +272,7 @@ fn run_in_copy(
 
     let mut agent = shell(command);
     policy.limit(&mut agent);
-    agent.current_dir(&copy).env("DATAPUZZ_COPY", &copy);
+    agent.current_dir(&copy).env("DATAPUZZ_COPY", &copy).env("DATAPUZZ_AUTHOR", author);
     if policy.timeout.is_some() {
         agent.stdin(Stdio::null());
     }

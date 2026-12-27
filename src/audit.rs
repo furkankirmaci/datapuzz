@@ -34,6 +34,9 @@ pub struct Rules {
     pub tests: bool,
     /// Look for hidden text, and for changes since this git revision that no piece names.
     pub since: Option<String>,
+    /// The agent that works in a copy from `datapuzz run`. Its new pieces need no signature yet, because
+    /// `run` signs them later, with a key that the agent does not have.
+    pub agent: Option<String>,
 }
 
 /// The puzzle with everything that was found. The mistakes are in `puzzle.problems`.
@@ -128,7 +131,17 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         }
     }
     if let Some(signers) = rules.signers.as_ref().or(own_signers.as_ref()) {
-        let bad = signers.check(dir, out.puzzle.pieces.values());
+        let record = record::Record::load(dir)?;
+        let later = |p: &&Piece| {
+            rules.agent.as_ref() == Some(&p.by)
+                && record.of(&p.name).is_none()
+                && !dir.join(format!("{}{EXTENSION}.sig", p.name)).exists()
+        };
+        let (later, now): (Vec<&Piece>, Vec<&Piece>) = out.puzzle.pieces.values().partition(later);
+        out.notes.extend(later.iter().map(|p| {
+            format!("{}: is not signed yet. That is not your task: `datapuzz run` does it with --key", p.name)
+        }));
+        let bad = signers.check(dir, now.into_iter());
         out.puzzle.problems.extend(bad);
         out.signatures = true;
     } else if out.strict && policy.agents.is_some() {
@@ -651,6 +664,43 @@ mod tests {
         // What `init` sets up is not the work of an agent.
         crate::enforce::enforce(&root, "p").unwrap();
         assert_eq!(found(), [""; 0]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_in_a_run_need_not_sign() {
+        let root = std::env::temp_dir().join(format!("datapuzz-unsigned-{}", std::process::id()));
+        let dir = root.join("p");
+        fs::create_dir_all(&dir).unwrap();
+        let key = root.join("key");
+        let mut keys = crate::sign::new_key("ann", &key).unwrap() + "\n";
+        keys += &crate::sign::new_key("bob", &root.join("other")).unwrap();
+        let write = |name: &str, by: &str| {
+            let text = format!("---\nby: {by}\nintent: question\n---\nx\n## Needs\n- a: b\n");
+            fs::write(dir.join(format!("{name}.puzz.md")), text).unwrap();
+        };
+        let wrong = |agent: Option<&str>| {
+            let rules = Rules {
+                signers: Some(Signers::parse(&keys).unwrap()),
+                agent: agent.map(Into::into),
+                ..Rules::default()
+            };
+            let a = audit(&dir, Some(&root), &rules).unwrap();
+            let names: Vec<_> = a.puzzle.problems.into_iter().map(|(n, _)| n).collect();
+            (names, a.notes.len())
+        };
+        write("a", "ann");
+        assert_eq!(wrong(None), (vec!["a".to_string()], 0));
+        assert_eq!(wrong(Some("ann")), (vec![], 1));
+        // Not for the pieces of others, for a wrong signature, or for what is already on record.
+        write("b", "bob");
+        assert_eq!(wrong(Some("ann")).0, ["b"]);
+        fs::remove_file(dir.join("b.puzz.md")).unwrap();
+        fs::write(dir.join("a.puzz.md.sig"), "00").unwrap();
+        assert_eq!(wrong(Some("ann")).0, ["a"]);
+        fs::remove_file(dir.join("a.puzz.md.sig")).unwrap();
+        record::seal(&dir, Some(&root)).unwrap();
+        assert_eq!(wrong(Some("ann")).0, ["a"]);
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -64,9 +64,17 @@ impl RuleArgs {
         };
         let since = self.strict.then_some(self.since);
         let Self { run, tests, tested, before, .. } = self;
-        let rules = Rules { run, tests, tested, before, signers, since };
+        let agent = agent(self.root.as_deref().unwrap_or(Path::new(".")));
+        let rules = Rules { run, tests, tested, before, signers, since, agent };
         audit::audit(dir, self.root.as_deref(), &rules)
     }
+}
+
+/// The agent that `datapuzz run` started, if `root` is its copy of the project. In any other folder the
+/// variables count for nothing.
+fn agent(root: &Path) -> Option<String> {
+    let copy = fs::canonicalize(std::env::var_os("DATAPUZZ_COPY")?).ok()?;
+    (fs::canonicalize(root).ok()? == copy).then(|| std::env::var("DATAPUZZ_AUTHOR").ok()).flatten()
 }
 
 #[derive(Subcommand)]

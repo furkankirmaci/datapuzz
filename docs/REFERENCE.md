@@ -69,7 +69,8 @@ the settings and the ignore list of git. Work that other `run`s took over in the
 from people who worked at the same time, so it only warns: the exit code stays the same, and nothing is undone. It does not see files that git ignores,
 other folders, or what a program that the agent left behind does later.
 
-With `--key` the pieces are signed after these checks, so the agent never needs the key. A key that cannot be read stops
+With `--key` the pieces are signed after these checks, so the agent never needs the key. If signatures are required,
+`check` in the copy only notes that the new pieces of the agent are not signed yet. A key that cannot be read stops
 `run` before the agent starts. Keep keys outside the project: `run` does not start either if the agent would get one.
 
 [container/](../container) has a ready setup for Docker. The agent sees only the copy of the project, and reaches only the
