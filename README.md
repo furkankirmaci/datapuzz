@@ -327,6 +327,14 @@ accepted NOTES.md
 accepted puzzle/notes.puzz.md
 ```
 
+An agent that is not in a container can still write to the project itself, by its full path. If something changes there
+while it runs, you see a warning. Nothing is undone, because somebody else may have worked there:
+
+```console
+warning  config.py: changed in the project itself while helper ran
+Either helper went around its copy, or somebody else worked there. Look at it.
+```
+
 ### Sign pieces
 
 `by` is only a name that somebody typed. A signature shows whose key was used:
@@ -342,19 +350,26 @@ the project.
 
 ### Set rules
 
-Put `datapuzz.json` into the top folder, with only the lines that you need. This lets `fixer` change code but
-`code_reader` only write pieces, and allows one test for `--tests`:
+Put `datapuzz.json` into the top folder, with only the lines that you need. This lets `fixer` change code,
+`code_reader` only write pieces and `lead`, a person, change everything. It also allows one test for `--tests`:
 
 ```json
 {
   "ignore": ["**/*.lock", "dist/"],
-  "agents": { "code_reader": [], "fixer": ["src/", "tests/"] },
+  "agents": { "code_reader": [], "fixer": ["src/", "tests/"], "lead": ["**"] },
   "tests": ["python -m pytest tests/test_cart.py"]
 }
 ```
 
-`agents` counts for `datapuzz run` and for `check --strict`, so also for the hooks and in CI. Give people an entry too,
-such as `"lead": ["**"]`. The [reference](docs/REFERENCE.md#rules) explains all rules.
+`agents` counts for `datapuzz run` and for `check --strict`, so also for the hooks and in CI. An author without an entry
+may change nothing, so give people one too. If `code_reader` changes a file anyway, the check fails:
+
+```console
+unseen   src/cart.py: only code_reader named it, and may not change it by the rules in datapuzz.json
+```
+
+[Sign the pieces](#sign-pieces) as well, or an agent can write the name of another in `by`. The
+[reference](docs/REFERENCE.md#rules) explains all rules.
 
 ## Make it mandatory
 
@@ -362,9 +377,9 @@ From weakest to strongest. You can combine them.
 
 | | How | What it does |
 |---|---|---|
-| **Hooks** | `datapuzz init` | Claude Code cannot finish, and nobody can commit, while a changed file is named in no new piece. An agent with full access could go around this |
-| **A closed copy** | `datapuzz run AUTHOR COMMAND` | The agent works in a private copy of the project. Its work is taken over only if its pieces name every change and hide nothing |
-| **A required check** | [GitHub Actions](#github-actions) or [another pipeline](docs/CI.md) | A pull request fails without the pieces. The agent cannot remove the check |
+| **Hooks** | `datapuzz init` | Claude Code cannot finish, and nobody can commit, while a changed file is named in no new piece, or only by agents that [may not change it](#set-rules). An agent with full access could go around this |
+| **A closed copy** | `datapuzz run AUTHOR COMMAND` | The agent works in a private copy of the project. Its work is taken over only if its pieces name every change and hide nothing, and if your rules allow each file |
+| **A required check** | [GitHub Actions](#github-actions) or [another pipeline](docs/CI.md) | A pull request fails without the pieces, or if it breaks the rules for `agents`. The agent cannot remove the check |
 
 `datapuzz init` needs a git repository and adds to the files that are there. Run it in each clone. With `--optional` it
 only creates the folder. See [what it sets up](docs/REFERENCE.md#what-init-sets-up), and how to
