@@ -1,5 +1,8 @@
 // Jenkins: checks pull requests in a multibranch pipeline. Needs the plugin Docker Pipeline.
-// In the settings of the job, turn off shallow clones, and let it fetch the target branch too.
+// The job must fetch the target branch too. In its branch source, choose one of these:
+// - Discover pull requests: "Merging the pull request with the current target branch revision"
+// - Add "Specify ref specs" with +refs/heads/main:refs/remotes/@{remote}/main
+// Do not turn on shallow clones.
 pipeline {
   agent {
     docker { image 'ghcr.io/furkankirmaci/datapuzz:0.2.5' }

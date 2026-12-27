@@ -91,5 +91,5 @@ at environment variables, logs and Terraform plans, which often contain password
 | Message | What to do |
 |---|---|
 | `no new piece names this new or changed file` | The author of the change explains the file in a piece |
-| `there is no branch main in this clone` | Let the pipeline fetch the target branch too |
+| `there is no branch main in this clone` | Let the pipeline fetch the target branch too. For Jenkins, see the top of the [Jenkinsfile](../examples/ci/Jenkinsfile) |
 | `cannot find where this change and main parted` | Turn off the shallow clone, for example with `GIT_DEPTH: "0"` |
