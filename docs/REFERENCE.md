@@ -64,8 +64,9 @@ repository.
 
 An agent that is not in a container can still write to the project itself, by its full path. So `run` compares the project
 before and after, and prints a `warning` for each file that changed there, also for the last commit and for the hooks,
-the settings and the ignore list of git. It cannot tell the agent from other people or agents who worked at the same
-time, so it only warns: the exit code stays the same, and nothing is undone. It does not see files that git ignores,
+the settings and the ignore list of git. Work that other `run`s took over in the meantime does not count: they list it in
+`.git/datapuzz-taken.log`. An agent that goes around its copy could write to that list too. `run` cannot tell the agent
+from people who worked at the same time, so it only warns: the exit code stays the same, and nothing is undone. It does not see files that git ignores,
 other folders, or what a program that the agent left behind does later.
 
 With `--key` the pieces are signed after these checks, so the agent never needs the key. A key that cannot be read stops

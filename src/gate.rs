@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -31,8 +31,8 @@ pub enum Outcome {
 #[derive(Debug)]
 pub struct Run {
     pub outcome: Outcome,
-    /// What changed in the project itself while the agent ran, and not in its copy. The agent went around
-    /// the copy, or somebody else worked there: nobody can tell which.
+    /// What changed in the project itself while the agent ran, without the work that other runs took over.
+    /// The agent went around its copy, or somebody else worked there: nobody can tell which.
     pub outside: Vec<String>,
 }
 
@@ -49,12 +49,63 @@ fn git_files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// The hash of a file, or of the place that a link names.
+fn hash_of(path: &Path) -> Option<String> {
+    let link = fs::read_link(path).map(|l| l.to_string_lossy().into_owned().into_bytes());
+    link.or_else(|_| fs::read(path)).ok().map(|c| record::hash_bytes(&c))
+}
+
+/// What all runs took over into this project, in a file that git does not track. Its lock keeps a run from
+/// copying the project while another one writes to it, and two runs from taking over the same file.
+/// An agent that goes around its copy could write here too, so this is no protection against one that knows it.
+struct Taken(fs::File);
+
+impl Taken {
+    fn open(root: &Path) -> Result<Self> {
+        let path = git(root, &["rev-parse", "--git-path", "datapuzz-taken.log"])?.concat();
+        let path = root.join(path.trim_end_matches(['\n', '\r']));
+        let file = fs::OpenOptions::new().read(true).append(true).create(true).open(&path);
+        Ok(Self(file.with_context(|| format!("cannot open {}", path.display()))?))
+    }
+
+    /// While others may read the project too, but not write to it.
+    fn reading(root: &Path) -> Result<Self> {
+        let out = Self::open(root)?;
+        out.0.lock_shared()?;
+        Ok(out)
+    }
+
+    fn writing(root: &Path) -> Result<Self> {
+        let out = Self::open(root)?;
+        out.0.lock()?;
+        Ok(out)
+    }
+
+    fn len(&self) -> Result<u64> {
+        Ok(self.0.metadata()?.len())
+    }
+
+    /// The last state of each file that was taken over since the list had this length.
+    fn since(&mut self, start: u64) -> Result<State> {
+        let mut text = String::new();
+        self.0.seek(SeekFrom::Start(start))?;
+        self.0.read_to_string(&mut text)?;
+        Ok(text.lines().filter_map(|l| serde_json::from_str::<(String, Option<String>)>(l).ok()).collect())
+    }
+
+    fn add(&mut self, root: &Path, paths: impl Iterator<Item = String>) -> Result<()> {
+        let mut lines = String::new();
+        for path in paths {
+            let hash = hash_of(&root.join(&path));
+            lines += &serde_json::to_string(&(path, hash))?;
+            lines.push('\n');
+        }
+        Ok(self.0.write_all(lines.as_bytes())?)
+    }
+}
+
 /// The project as it is now: all files that git does not ignore, those in `more`, the last commit and `git_files`.
 fn state(root: &Path, git_files: &[PathBuf], more: &State) -> Result<State> {
-    let hash = |path: &Path| {
-        let link = fs::read_link(path).map(|l| l.to_string_lossy().into_owned().into_bytes());
-        link.or_else(|_| fs::read(path)).ok().map(|c| record::hash_bytes(&c))
-    };
     let mut paths = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
     paths.extend(more.keys().filter(|p| *p != HEAD).cloned());
     for path in git_files {
@@ -63,7 +114,7 @@ fn state(root: &Path, git_files: &[PathBuf], more: &State) -> Result<State> {
             paths.push(path.join(entry?.file_name()).to_string_lossy().replace('\\', "/"));
         }
     }
-    let mut out: State = paths.into_iter().map(|p| (p.clone(), hash(&root.join(&p)))).collect();
+    let mut out: State = paths.into_iter().map(|p| (p.clone(), hash_of(&root.join(&p)))).collect();
     // Fails before the first commit.
     let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).ok().map(|h| h.concat());
     out.insert(HEAD.into(), head);
@@ -190,6 +241,7 @@ fn run_in_copy(
     let key = key.map(sign::read_key).transpose()?;
     // From the real project, before the agent starts.
     let policy = Policy::load(root)?;
+    let taken = Taken::reading(root)?;
     let paths = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
     if let Some(path) = paths.iter().find(|p| is_private_key(&root.join(p))) {
         bail!("{path} is a private key, and the agent would get it. Move it out of the project");
@@ -207,6 +259,10 @@ fn run_in_copy(
             before.insert(path, fs::read(&to)?);
         }
     }
+    let watched = git_files(root)?;
+    let start = state(root, &watched, &State::new())?;
+    let known = taken.len()?;
+    drop(taken);
     // Agents expect a repository. It has no history, which could carry messages too.
     git(&copy, &["init", "-q"])?;
     git(&copy, &["-c", "core.safecrlf=false", "add", "-A"])?;
@@ -220,8 +276,6 @@ fn run_in_copy(
     if policy.timeout.is_some() {
         agent.stdin(Stdio::null());
     }
-    let watched = git_files(root)?;
-    let start = state(root, &watched, &State::new())?;
     let mut problems = Vec::new();
     match policy.wait(&mut agent.spawn().context("cannot start the agent")?)? {
         None => problems
@@ -230,8 +284,11 @@ fn run_in_copy(
         Some(_) => {}
     }
     // Before anything is taken over.
-    let end = state(root, &watched, &start)?;
-    outside.extend(end.into_iter().filter(|(p, h)| start.get(p).unwrap_or(&None) != h).map(|(p, _)| p));
+    let mut taken = Taken::reading(root)?;
+    let (end, others) = (state(root, &watched, &start)?, taken.since(known)?);
+    drop(taken);
+    let changed = end.into_iter().filter(|(p, h)| start.get(p).unwrap_or(&None) != h);
+    outside.extend(changed.filter(|(p, h)| others.get(p) != Some(h)).map(|(p, _)| p));
 
     let (mut after, mut links) = (Files::new(), Vec::new());
     read_all(&copy, "", &mut after, &mut links)?;
@@ -316,6 +373,8 @@ fn run_in_copy(
             problems.push(format!("{path}: no new piece names this change{only}"));
         }
     }
+    // Until the end, so that no other run comes between this look and the writing.
+    let mut taken = Taken::writing(root)?;
     for path in &changed {
         if fs::read(root.join(path)).ok().as_ref() != before.get(*path) && !path.ends_with('/') {
             problems.push(format!("{path}: someone else changed it in the meantime"));
@@ -343,6 +402,9 @@ fn run_in_copy(
         }
     }
     record::seal_with(&root.join(&dir), Some(root), &old)?;
+    let signatures = own.iter().filter(|_| key.is_some()).map(|p| format!("{p}.sig"));
+    let files = changed.iter().map(|p| (*p).clone()).chain(signatures);
+    taken.add(root, files.chain([format!("{dir}{}", record::FILE)]))?;
     let done = changed.into_iter().cloned().collect();
     // The work is safe by now, so a file that is still open does not matter.
     let _ = fs::remove_dir_all(&copy);
@@ -560,6 +622,64 @@ mod tests {
             root.display()
         );
         assert_eq!(outside(&commit), [HEAD]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_work_of_other_runs_is_not_outside() {
+        let root = project("parallel");
+        fs::write(root.join("b.txt"), "1").unwrap();
+        let quoted = |path: &Path| {
+            let path = path.display().to_string();
+            format!("\"{}\"", if cfg!(windows) { path.replace('/', "\\") } else { path })
+        };
+        let (started, go) = (root.with_extension("started"), root.with_extension("go"));
+        // Ann waits until the work of bob is taken over. Then she changes something, or nothing.
+        let ann = |then: &str| {
+            for file in [&started, &go] {
+                let _ = fs::remove_file(file);
+            }
+            let wait = if cfg!(windows) {
+                format!("(for /L %i in (1,1,60) do @if not exist {} ping -n 2 127.0.0.1 >nul)", quoted(&go))
+            } else {
+                format!("while ! test -e {}; do sleep 0.1; done", quoted(&go))
+            };
+            let command = format!("echo x > {} && {wait} && {then}", quoted(&started));
+            std::thread::scope(|s| {
+                let ann = s.spawn(|| run(&root, "puzzle", "ann", None, &command).unwrap());
+                while !started.exists() {
+                    assert!(!ann.is_finished(), "{:?}", ann.join());
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                let name = format!("puzzle/{}.puzz.md", then.len());
+                let text = piece("bob", "I changed a.txt");
+                let write = format!("echo {} > a.txt && echo {} > c.txt", then.len(), then.len());
+                let source = root.with_extension("piece");
+                fs::write(&source, text.replace("a.txt", "a.txt and c.txt")).unwrap();
+                let copy = if cfg!(windows) { "copy /Y" } else { "cp" };
+                let command = format!("{write} && {copy} {} {}", quoted(&source), quoted(Path::new(&name)));
+                let key = root.with_extension("key");
+                let _ = fs::remove_file(&key);
+                sign::new_key("bob", &key).unwrap();
+                let bob = run(&root, "puzzle", "bob", Some(&key), &command).unwrap();
+                assert!(matches!(bob.outcome, Outcome::Accepted(_)), "{bob:?}");
+                fs::write(&go, "").unwrap();
+                let run = ann.join().unwrap();
+                if let Outcome::Rejected(_, copy) = run.outcome {
+                    fs::remove_dir_all(copy).unwrap();
+                }
+                fs::remove_file(source).unwrap();
+                fs::remove_file(key).unwrap();
+                run.outside
+            })
+        };
+        assert_eq!(ann("exit 0"), [""; 0]);
+        // Real changes are still told, also in a file that bob changed before.
+        assert_eq!(ann(&format!("echo 99 > {}", quoted(&root.join("b.txt")))), ["b.txt"]);
+        assert_eq!(ann(&format!("echo 999 > {}", quoted(&root.join("a.txt")))), ["a.txt"]);
+        for file in [&started, &go] {
+            fs::remove_file(file).unwrap();
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
