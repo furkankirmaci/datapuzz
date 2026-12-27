@@ -11,11 +11,11 @@ cluster. For GitHub there is an [action](../README.md#github-actions). For every
 
 ## The image
 
-`ghcr.io/furkankirmaci/datapuzz:0.2.8` has the program, git and a shell, for x86-64 and ARM. It needs no root, no
+`ghcr.io/furkankirmaci/datapuzz:0.2.9` has the program, git and a shell, for x86-64 and ARM. It needs no root, no
 network and no writable system, and runs under any user. So it fits the OpenShift class `restricted-v2`.
 
 ```
-docker run --rm -v "$PWD:/work" ghcr.io/furkankirmaci/datapuzz:0.2.8 datapuzz check
+docker run --rm -v "$PWD:/work" ghcr.io/furkankirmaci/datapuzz:0.2.9 datapuzz check
 ```
 
 In a pipeline, use `datapuzz-ci` with the branch that the change goes to. Options of `datapuzz check` can follow:
@@ -33,7 +33,7 @@ The image has no compilers or test tools. To run tests that pieces name, put the
 ```dockerfile
 FROM python:3.13-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git && git config --system --add safe.directory '*'
-COPY --from=ghcr.io/furkankirmaci/datapuzz:0.2.8 /usr/local/bin/datapuzz /usr/local/bin/datapuzz-ci /usr/local/bin/
+COPY --from=ghcr.io/furkankirmaci/datapuzz:0.2.9 /usr/local/bin/datapuzz /usr/local/bin/datapuzz-ci /usr/local/bin/
 ```
 
 ## Examples
