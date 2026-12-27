@@ -41,7 +41,11 @@ pub struct Record {
 
 /// SHA-256 as hexadecimal digits. Line ends count as `\n`, because git can change them.
 pub fn hash(text: &str) -> String {
-    Sha256::digest(text.replace("\r\n", "\n")).iter().map(|b| format!("{b:02x}")).collect()
+    hash_bytes(text.replace("\r\n", "\n").as_bytes())
+}
+
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl Record {

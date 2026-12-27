@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::enforce::is_setup;
 use crate::hidden::hidden_text;
 use crate::piece::{Basis, EXTENSION, Intent, Piece, Rel};
 use crate::policy::{self, Policy};
@@ -130,6 +131,11 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         let bad = signers.check(dir, out.puzzle.pieces.values());
         out.puzzle.problems.extend(bad);
         out.signatures = true;
+    } else if out.strict && policy.agents.is_some() {
+        out.notes.push(
+            "without signatures, an agent can write as somebody else and so get around the rules for agents"
+                .into(),
+        );
     }
     Ok(out)
 }
@@ -347,7 +353,8 @@ fn place(dir: &Path, root: &Path) -> Option<PathBuf> {
 
 /// Lists what people who read the pieces would miss: hidden text in them, other files in the puzzle
 /// folder, and files and empty folders in the project that are new or changed since the git
-/// revision `since` and that no piece since then names. Files that git ignores are not looked at.
+/// revision `since` and that no piece since then names, or only pieces of authors who may not change them.
+/// Files that git ignores are not looked at.
 /// The second list has what is allowed, but good to know: protected files, and those that the policy ignores.
 pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<(Vec<String>, Vec<String>)> {
     let (mut out, mut notes, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
@@ -418,8 +425,20 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
     let guide = include_str!("../GUIDE.md");
     // Only new and changed pieces count. An old one can name a file, but does not tell of this change.
     let mut said = Said::default();
+    let mut authors = Vec::new();
     for path in paths.iter().filter(|p| p.ends_with(EXTENSION)) {
-        said.add(&fs::read_to_string(root.join(path)).unwrap_or_default());
+        let text = fs::read_to_string(root.join(path)).unwrap_or_default();
+        said.add(&text);
+        // Signatures are checked only in the puzzle folder, so nobody else can speak for an author.
+        let full = root.join(path);
+        let here = full.parent().and_then(|p| fs::canonicalize(p).ok()).is_some_and(|p| p == dir);
+        let name = full.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(Ok(piece)) = name.strip_suffix(EXTENSION).filter(|_| here).map(|n| Piece::parse(n, &text))
+        {
+            let mut own = Said::default();
+            own.add(&text);
+            authors.push((piece, own));
+        }
     }
     for path in paths {
         let full = root.join(&path);
@@ -449,6 +468,20 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
             let only =
                 if said.names(&path, true) { ". To quote it is not enough: say what changed" } else { "" };
             out.push(format!("{path}: no new piece names this new or changed {what}{only}"));
+        } else if policy.agents.is_some() && path != policy::FILE {
+            // The rules themselves stay a note. Otherwise a person who is not in them could never be added.
+            let is_new = !known.contains(&path);
+            let by: Vec<_> = authors.iter().filter(|(_, s)| s.names(&path, is_new)).map(|(p, _)| p).collect();
+            if !by.iter().any(|p| policy.allows(&p.by, &path) || is_setup(p)) {
+                let by: BTreeSet<_> = by.iter().map(|p| p.by.as_str()).collect();
+                let by = by.into_iter().collect::<Vec<_>>().join(", ");
+                let why = if by.is_empty() {
+                    "no piece in the puzzle folder names it, as the rules for agents ask".into()
+                } else {
+                    format!("only {by} named it, and may not change it by the rules in {}", policy::FILE)
+                };
+                out.push(format!("{path}: {why}"));
+            }
         }
     }
     if !skipped.is_empty() {
@@ -567,6 +600,57 @@ mod tests {
         assert!(has("no key for its author") && has("stopped after 1 seconds"), "{:?}", a.puzzle.problems);
         crate::sign::new_key("a", &root.join("a.key")).unwrap();
         assert!(unseen(&dir, &root, "HEAD").unwrap().iter().any(|u| u.contains("is a private key")));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_rules_for_agents_count_without_the_gate_too() {
+        let root = std::env::temp_dir().join(format!("datapuzz-agents-{}", std::process::id()));
+        let dir = root.join("p");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+        write("datapuzz.json", r#"{"agents": {"reader": [], "fixer": ["src/"]}}"#);
+        write("src/a", "1");
+        git(&root, &["init", "-q"]).unwrap();
+        git(&root, &["add", "."]).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+        git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
+        let piece = |by: &str, text: &str, basis: &str| {
+            format!("---\nby: {by}\nintent: finding\nconfidence: low\n---\n{text}\n## Basis\n- {basis}\n")
+        };
+        let strict = Rules { since: Some("HEAD".into()), ..Rules::default() };
+        let found = || audit(&dir, Some(&root), &strict).unwrap().unseen;
+
+        write("src/a", "2");
+        write("p/r.puzz.md", &piece("reader", "I changed src/a.", "why"));
+        assert!(found().len() == 1 && found()[0].contains("src/a: only reader named it"), "{:?}", found());
+        // A quote of somebody who may change it does not say that they did.
+        write("p/f.puzz.md", &piece("fixer", "Nothing new.", "source src/a: \"2\""));
+        assert!(found().len() == 1 && found()[0].contains("only reader named it"), "{:?}", found());
+        // Nobody checks the signature of a piece in another folder.
+        write("src/x.puzz.md", &piece("fixer", "I changed src/a and src/x.puzz.md.", "why"));
+        assert_eq!(found().iter().filter(|f| f.starts_with("src/a: only reader")).count(), 1);
+        fs::remove_file(root.join("src/x.puzz.md")).unwrap();
+        write("p/f.puzz.md", &piece("fixer", "I changed src/a.", "why"));
+        assert_eq!(found(), [""; 0]);
+        write("b", "1");
+        write("p/g.puzz.md", &piece("fixer", "I made b.", "why"));
+        assert!(found().len() == 1 && found()[0].starts_with("b: only fixer"), "{:?}", found());
+        fs::remove_file(root.join("b")).unwrap();
+        fs::remove_file(root.join("p/g.puzz.md")).unwrap();
+
+        // Somebody new can be added to the rules, but the old rules count until then.
+        write("datapuzz.json", r#"{"agents": {"*": ["**"]}}"#);
+        write("p/l.puzz.md", &piece("lead", "I changed datapuzz.json.", "why"));
+        let a = audit(&dir, Some(&root), &strict).unwrap();
+        assert_eq!(a.unseen, [""; 0]);
+        for part in ["datapuzz.json: controls", "without signatures"] {
+            assert!(a.notes.iter().any(|n| n.contains(part)), "{part}: {:?}", a.notes);
+        }
+        // What `init` sets up is not the work of an agent.
+        crate::enforce::enforce(&root, "p").unwrap();
+        assert_eq!(found(), [""; 0]);
         fs::remove_dir_all(&root).unwrap();
     }
 

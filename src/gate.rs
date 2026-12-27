@@ -27,6 +27,51 @@ pub enum Outcome {
     Rejected(Vec<String>, PathBuf),
 }
 
+/// What a run came to.
+#[derive(Debug)]
+pub struct Run {
+    pub outcome: Outcome,
+    /// What changed in the project itself while the agent ran, and not in its copy. The agent went around
+    /// the copy, or somebody else worked there: nobody can tell which.
+    pub outside: Vec<String>,
+}
+
+/// Path -> hash. `None` if there is nothing to read.
+type State = BTreeMap<String, Option<String>>;
+
+/// The parts of git that start programs, or that say what git ignores.
+fn git_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for name in ["config", "info/exclude", "hooks"] {
+        let path = git(root, &["rev-parse", "--git-path", name])?.concat();
+        out.push(PathBuf::from(path.trim_end_matches(['\n', '\r'])));
+    }
+    Ok(out)
+}
+
+/// The project as it is now: all files that git does not ignore, those in `more`, the last commit and `git_files`.
+fn state(root: &Path, git_files: &[PathBuf], more: &State) -> Result<State> {
+    let hash = |path: &Path| {
+        let link = fs::read_link(path).map(|l| l.to_string_lossy().into_owned().into_bytes());
+        link.or_else(|_| fs::read(path)).ok().map(|c| record::hash_bytes(&c))
+    };
+    let mut paths = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+    paths.extend(more.keys().filter(|p| *p != HEAD).cloned());
+    for path in git_files {
+        paths.push(path.to_string_lossy().replace('\\', "/"));
+        for entry in fs::read_dir(root.join(path)).into_iter().flatten() {
+            paths.push(path.join(entry?.file_name()).to_string_lossy().replace('\\', "/"));
+        }
+    }
+    let mut out: State = paths.into_iter().map(|p| (p.clone(), hash(&root.join(&p)))).collect();
+    // Fails before the first commit.
+    let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).ok().map(|h| h.concat());
+    out.insert(HEAD.into(), head);
+    Ok(out)
+}
+
+const HEAD: &str = "the last commit";
+
 fn read_all(dir: &Path, path: &str, out: &mut Files, links: &mut Vec<String>) -> Result<()> {
     let mut empty = true;
     for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
@@ -118,7 +163,20 @@ fn ignored(root: &Path, paths: &[&String]) -> Result<BTreeSet<String>> {
 /// Runs `command` as `author` in a copy of the project at `root`. `dir` is the puzzle folder, from
 /// `root`. The agent must write a piece, and its changes come back only if every rule is kept.
 /// Then the pieces go into the record. With `key`, its pieces are signed here, so that the agent never needs the key.
-pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &str) -> Result<Outcome> {
+pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &str) -> Result<Run> {
+    let mut outside = Vec::new();
+    let outcome = run_in_copy(root, dir, author, key, command, &mut outside)?;
+    Ok(Run { outcome, outside })
+}
+
+fn run_in_copy(
+    root: &Path,
+    dir: &str,
+    author: &str,
+    key: Option<&Path>,
+    command: &str,
+    outside: &mut Vec<String>,
+) -> Result<Outcome> {
     if git(root, &["rev-parse", "--show-prefix"])?.iter().any(|p| !p.trim().is_empty()) {
         bail!("start in the top folder of the git repository");
     }
@@ -162,6 +220,8 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
     if policy.timeout.is_some() {
         agent.stdin(Stdio::null());
     }
+    let watched = git_files(root)?;
+    let start = state(root, &watched, &State::new())?;
     let mut problems = Vec::new();
     match policy.wait(&mut agent.spawn().context("cannot start the agent")?)? {
         None => problems
@@ -169,6 +229,9 @@ pub fn run(root: &Path, dir: &str, author: &str, key: Option<&Path>, command: &s
         Some(status) if !status.success() => problems.push(format!("the agent failed ({status})")),
         Some(_) => {}
     }
+    // Before anything is taken over.
+    let end = state(root, &watched, &start)?;
+    outside.extend(end.into_iter().filter(|(p, h)| start.get(p).unwrap_or(&None) != h).map(|(p, _)| p));
 
     let (mut after, mut links) = (Files::new(), Vec::new());
     read_all(&copy, "", &mut after, &mut links)?;
@@ -318,7 +381,7 @@ mod tests {
         } else {
             format!("cp -R \"{}/.\" .{extra}", work.display())
         };
-        let out = run(root, "puzzle", "ann", None, &copy).unwrap();
+        let out = run(root, "puzzle", "ann", None, &copy).unwrap().outcome;
         fs::remove_dir_all(&work).unwrap();
         if let Outcome::Rejected(_, copy) = &out {
             fs::remove_dir_all(copy).unwrap();
@@ -460,6 +523,46 @@ mod tests {
             assert!(!started.exists(), "{file}");
             let _ = fs::remove_file(&key);
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn changes_in_the_project_itself_are_told() {
+        let root = project("outside");
+        let outside = |command: &str| {
+            let run = run(&root, "puzzle", "ann", None, command).unwrap();
+            if let Outcome::Rejected(_, copy) = run.outcome {
+                fs::remove_dir_all(copy).unwrap();
+            }
+            run.outside
+        };
+        assert_eq!(outside("exit 0"), [""; 0]);
+        // What the agent does in its copy does not count.
+        assert_eq!(outside("echo 2 > a.txt"), [""; 0]);
+        let write = |path: &str| {
+            let path = root.join(path).display().to_string();
+            format!("echo 9 > \"{}\"", if cfg!(windows) { path.replace('/', "\\") } else { path })
+        };
+        assert_eq!(outside(&write("a.txt")), ["a.txt"]);
+        // Also if the agent fails, and if the file is new or gone.
+        assert_eq!(outside(&format!("{} && exit 3", write("new.txt"))), ["new.txt"]);
+        let delete = if cfg!(windows) { "del" } else { "rm" };
+        assert_eq!(outside(&write("new.txt").replace("echo 9 >", delete)), ["new.txt"]);
+        // A hook would run with the next commit.
+        fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        assert_eq!(outside(&write(".git/hooks/pre-commit")), [".git/hooks/pre-commit"]);
+        // To ignore a file does not hide it if it was there before.
+        let hide = format!(
+            "{} && {}",
+            write("a.txt").replace('9', "8"),
+            write(".git/info/exclude").replace('9', "*")
+        );
+        assert_eq!(outside(&hide), [".git/info/exclude", "a.txt"]);
+        let commit = format!(
+            "git -C \"{}\" -c user.name=t -c user.email=t@t.invalid -c commit.gpgsign=false commit -q --no-verify --allow-empty -m x",
+            root.display()
+        );
+        assert_eq!(outside(&commit), [HEAD]);
         fs::remove_dir_all(&root).unwrap();
     }
 

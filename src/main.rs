@@ -228,7 +228,8 @@ fn main() -> Result<ExitCode> {
                 let dir = dir.display();
                 eprintln!(
                     "Not finished: your work must be on record in {dir}. Read {dir}/README.md, then write a piece \
-                     that names each file above, or correct your own piece."
+                     that names each file above, or correct your own piece. If the rules do not let you change a file, \
+                     undo your change."
                 );
                 return Ok(ExitCode::from(2));
             }
@@ -336,7 +337,14 @@ fn main() -> Result<ExitCode> {
             }
         }
         Command::Run { author, command, dir, key } => {
-            match gate::run(Path::new("."), &dir, &author, key.as_deref(), &command)? {
+            let run = gate::run(Path::new("."), &dir, &author, key.as_deref(), &command)?;
+            for what in &run.outside {
+                println!("warning  {what}: changed in the project itself while {author} ran");
+            }
+            if !run.outside.is_empty() {
+                println!("Either {author} went around its copy, or somebody else worked there. Look at it.");
+            }
+            match run.outcome {
                 Outcome::Accepted(files) => files.iter().for_each(|f| println!("accepted {f}")),
                 Outcome::Rejected(problems, copy) => {
                     problems.iter().for_each(|p| println!("rejected {p}"));

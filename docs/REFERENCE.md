@@ -62,6 +62,12 @@ work is taken over only if
 Otherwise nothing is taken over, and you see why. Accepted pieces go into the record. Start the command in the top folder of a git
 repository.
 
+An agent that is not in a container can still write to the project itself, by its full path. So `run` compares the project
+before and after, and prints a `warning` for each file that changed there, also for the last commit and for the hooks,
+the settings and the ignore list of git. It cannot tell the agent from other people or agents who worked at the same
+time, so it only warns: the exit code stays the same, and nothing is undone. It does not see files that git ignores,
+other folders, or what a program that the agent left behind does later.
+
 With `--key` the pieces are signed after these checks, so the agent never needs the key. A key that cannot be read stops
 `run` before the agent starts. Keep keys outside the project: `run` does not start either if the agent would get one.
 
@@ -117,7 +123,7 @@ All of this is optional. Put `datapuzz.json` into the top folder of the project,
 | Key | |
 |---|---|
 | `ignore` | Changed files that no piece has to name |
-| `agents` | What each author may change through `datapuzz run`, besides its pieces. `*` is everybody else |
+| `agents` | What each author may change, besides its pieces. `*` is everybody else. Counts for `datapuzz run` and [`check --strict`](#agents-in-check---strict) |
 | `protect` | What no agent may change through `datapuzz run`. Without it: `.claude/`, `.github/`, `.githooks/`, `AGENTS.md` and `CLAUDE.md`. `datapuzz.json` and the signers file are always protected |
 | `tests` | Tests that `check --tests` runs. Without `--tests` none of them runs, because the project may be from a stranger |
 | `signers` | The file with the public keys. Every piece then needs a signature |
@@ -127,6 +133,17 @@ All of this is optional. Put `datapuzz.json` into the top folder of the project,
 `*` stands for anything within one folder, `**` also for folders, and `dir/` for all in it. With `--strict`, the rules and
 the signers file are taken from the older revision, so nobody can loosen them for their own change. New rules count once
 they are committed or, in a pull request, merged.
+
+### Agents in check --strict
+
+`run` knows who made a change, `check` does not. It goes by the pieces: at least one new piece in the puzzle folder that
+names the changed file must be by an author who may change it. Others may name the file too, for example in a review.
+
+- Set `signers` as well. Without signatures an agent can write the name of another in `by`, and `check` says so in a note.
+- An author who may change a file vouches for it by naming it, whoever made the change.
+- People need an entry too, such as `"lead": ["**"]`. An author without one, and without `*`, may change nothing.
+- `datapuzz.json` itself stays a note, so that somebody can be added to the rules. Let a person approve changes to it.
+- Files in `ignore` are not checked here, but they are in `run`.
 
 Pieces can carry your own header values, such as `x_model: opus` or `x_ticket: 42`. Programs get them from `export`.
 

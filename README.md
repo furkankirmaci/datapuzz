@@ -171,7 +171,7 @@ mistake  empty-cart: 'src/cart.py' does not contain: return total / len(items)
 | `mistake` | A piece is wrong, such as a quote that is not in its file | Its author corrects it. The exit code is 1 |
 | `missing` | An open question, an unsettled objection, or no result yet | Give it to an agent. The exit code stays 0 |
 | `not run` | A piece names a test that nobody allowed | Read the command, then allow it with `--run` |
-| `unseen` | With `--strict`: hidden text, or a changed file that no piece explains | Have it named in a piece, or remove it. The exit code is 1 |
+| `unseen` | With `--strict`: hidden text, or a changed file that no piece explains, or only pieces of agents that may not change it | Have it named in a piece, or remove it. The exit code is 1 |
 | `note` | Good to know, such as a changed file with instructions for agents | Look at it |
 | `complete` | Nothing is missing | |
 
@@ -353,7 +353,8 @@ Put `datapuzz.json` into the top folder, with only the lines that you need. This
 }
 ```
 
-`agents` counts for `datapuzz run`. The [reference](docs/REFERENCE.md#rules) explains all rules.
+`agents` counts for `datapuzz run` and for `check --strict`, so also for the hooks and in CI. Give people an entry too,
+such as `"lead": ["**"]`. The [reference](docs/REFERENCE.md#rules) explains all rules.
 
 ## Make it mandatory
 
@@ -419,7 +420,9 @@ pieces, with only the guide and their file tools.
 - `datapuzz run` closes the project folder as a hidden channel, not the rest of the computer. An agent that may write
   to other folders or use the network can still talk there, and could read a key. To prevent that, let the command
   start the agent in a container or under another user. `env` keeps secrets out of its environment, not out of
-  files.
+  files. If something changes in the project itself while the agent runs, `run` warns you, but does not undo it.
+- The rules for `agents` limit what an agent changes, not what it reads. In `check --strict` they rest on `by`, so
+  without signatures an agent can get around them with the name of another.
 - `--strict` only reports. It does not look at files that git ignores, or at commit messages.
 - Nothing here notices a message hidden in ordinary words, in the address of a link, in a picture or in the kind and
   number of spaces.
