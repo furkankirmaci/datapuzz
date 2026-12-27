@@ -59,7 +59,8 @@ work is taken over only if
 - nothing is hidden in the pieces, and it did not touch the pieces of others;
 - it did not touch the files that control agents and checks, or whatever else [your rules](#rules) protect.
 
-Otherwise nothing is taken over, and you see why. Accepted pieces go into the record. Start the command in the top folder of a git
+Otherwise nothing is taken over, and you see why. `check --strict` in the copy, and so the hook for Claude Code, already
+tells the agent of a protected file that it changed, so that it can undo this. Accepted pieces go into the record. Start the command in the top folder of a git
 repository.
 
 An agent that is not in a container can still write to the project itself, by its full path. So `run` compares the project

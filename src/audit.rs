@@ -35,7 +35,7 @@ pub struct Rules {
     /// Look for hidden text, and for changes since this git revision that no piece names.
     pub since: Option<String>,
     /// The agent that works in a copy from `datapuzz run`. Its new pieces need no signature yet, because
-    /// `run` signs them later, with a key that the agent does not have.
+    /// `run` signs them later, with a key that the agent does not have. And it may not change protected files.
     pub agent: Option<String>,
 }
 
@@ -91,7 +91,7 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
     };
     // Before the tests, which can leave files behind.
     if let Some(since) = since {
-        let (unseen, notes) = changes(dir, base, since, &policy)?;
+        let (unseen, notes) = changes(dir, base, since, &policy, rules.agent.is_some())?;
         out.unseen = unseen;
         out.notes.extend(notes);
         out.strict = true;
@@ -369,7 +369,14 @@ fn place(dir: &Path, root: &Path) -> Option<PathBuf> {
 /// revision `since` and that no piece since then names, or only pieces of authors who may not change them.
 /// Files that git ignores are not looked at.
 /// The second list has what is allowed, but good to know: protected files, and those that the policy ignores.
-pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<(Vec<String>, Vec<String>)> {
+/// `in_run` is for the copy from `datapuzz run`, which rejects protected files. So there they are in the first list.
+pub fn changes(
+    dir: &Path,
+    root: &Path,
+    since: &str,
+    policy: &Policy,
+    in_run: bool,
+) -> Result<(Vec<String>, Vec<String>)> {
     let (mut out, mut notes, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     let place = place(dir, root);
     // Behind a link, git would look for the old record in another place, and find nothing to compare.
@@ -472,6 +479,10 @@ pub fn changes(dir: &Path, root: &Path, since: &str, policy: &Policy) -> Result<
             ));
         }
         if policy.protects(&path) {
+            if in_run {
+                out.push(format!("{path}: is protected. Only a person may change it, so undo your change"));
+                continue;
+            }
             notes.push(format!("{path}: controls agents or checks, and was changed"));
         }
         if policy.ignores(&path) {
@@ -508,7 +519,7 @@ mod tests {
     use super::*;
 
     fn unseen(dir: &Path, root: &Path, since: &str) -> Result<Vec<String>> {
-        changes(dir, root, since, &Policy::default()).map(|c| c.0)
+        changes(dir, root, since, &Policy::default(), false).map(|c| c.0)
     }
 
     #[test]
@@ -668,6 +679,39 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_in_a_run_hears_of_protected_files() {
+        let root = std::env::temp_dir().join(format!("datapuzz-protected-{}", std::process::id()));
+        let dir = root.join("p");
+        fs::create_dir_all(&dir).unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+        let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        write("datapuzz.json", r#"{"protect": ["safe.txt"], "ignore": ["*.txt"]}"#);
+        write("safe.txt", "1");
+        git(&root, &["add", "-A"]).unwrap();
+        let who = ["-c", "user.name=a", "-c", "user.email=a@example.invalid", "-c", "commit.gpgsign=false"];
+        git(&root, &[&who[..], &["commit", "-q", "--no-verify", "-m", "start"]].concat()).unwrap();
+        let named = "I changed safe.txt, datapuzz.json and b.rs.";
+        write("p/a.puzz.md", &format!("---\nby: ann\nintent: question\n---\n{named}\n## Needs\n- a: b\n"));
+        let look = |agent: Option<&str>| {
+            let agent = agent.map(Into::into);
+            let rules = Rules { since: Some("HEAD".into()), agent, ..Rules::default() };
+            let a = audit(&dir, Some(&root), &rules).unwrap();
+            (a.unseen, a.notes)
+        };
+        write("b.rs", "1");
+        assert_eq!(look(Some("ann")).0, Vec::<String>::new());
+        write("safe.txt", "2");
+        // Nor can the agent take the rule away.
+        write("datapuzz.json", r#"{"protect": []}"#);
+        let (unseen, _) = look(Some("ann"));
+        assert!(unseen.len() == 2 && unseen.iter().all(|u| u.contains("is protected")), "{unseen:?}");
+        // For everybody else it is still a note.
+        let (unseen, notes) = look(None);
+        assert!(unseen.is_empty() && notes.iter().any(|n| n.starts_with("safe.txt: controls")), "{notes:?}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn an_agent_in_a_run_need_not_sign() {
         let root = std::env::temp_dir().join(format!("datapuzz-unsigned-{}", std::process::id()));
         let dir = root.join("p");
@@ -756,7 +800,7 @@ mod tests {
         // Hidden text in a new piece is a mistake. Once it is there, nobody can correct it, so it is a note.
         write("puzzle/h.puzz.md", "named.txt <p hidden>psst</p>");
         let hidden = |since: &str| {
-            let (out, notes) = changes(&dir, &root, since, &Policy::default()).unwrap();
+            let (out, notes) = changes(&dir, &root, since, &Policy::default(), false).unwrap();
             [out, notes].map(|l| l.iter().filter(|f| f.starts_with("h: line 1 has HTML")).count())
         };
         assert_eq!(hidden("HEAD"), [1, 0]);

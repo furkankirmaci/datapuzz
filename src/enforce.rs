@@ -151,7 +151,7 @@ mod tests {
         let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
         git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
         assert_eq!(enforce(&root, "puzzle").unwrap().1, None);
-        let found = changes(&root.join("puzzle"), &root, "HEAD", &Policy::default()).unwrap();
+        let found = changes(&root.join("puzzle"), &root, "HEAD", &Policy::default(), false).unwrap();
         assert_eq!(found.0, [""; 0]);
         let setup = fs::read_to_string(root.join("puzzle/setup.puzz.md")).unwrap();
         assert!(is_setup(&Piece::parse("setup", &setup).unwrap()));
