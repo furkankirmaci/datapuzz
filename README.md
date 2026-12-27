@@ -335,6 +335,10 @@ warning  config.py: changed in the project itself while helper ran
 Either helper went around its copy, or somebody else worked there. Look at it.
 ```
 
+You can run many agents at the same time. What another `datapuzz run` took over in the meantime gives no warning, and
+two of them never write to the project at once. If two agents change the same file at the same time, the second one is
+rejected.
+
 ### Sign pieces
 
 `by` is only a name that somebody typed. A signature shows whose key was used:
@@ -435,7 +439,8 @@ pieces, with only the guide and their file tools.
 - `datapuzz run` closes the project folder as a hidden channel, not the rest of the computer. An agent that may write
   to other folders or use the network can still talk there, and could read a key. To prevent that, let the command
   start the agent in a container or under another user. `env` keeps secrets out of its environment, not out of
-  files. If something changes in the project itself while the agent runs, `run` warns you, but does not undo it.
+  files. If something changes in the project itself while the agent runs, `run` warns you, but does not undo it. An
+  agent that knows how `run` works could hide that.
 - The rules for `agents` limit what an agent changes, not what it reads. In `check --strict` they rest on `by`, so
   without signatures an agent can get around them with the name of another.
 - `--strict` only reports. It does not look at files that git ignores, or at commit messages.
