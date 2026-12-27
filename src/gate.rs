@@ -539,24 +539,21 @@ mod tests {
         assert_eq!(outside("exit 0"), [""; 0]);
         // What the agent does in its copy does not count.
         assert_eq!(outside("echo 2 > a.txt"), [""; 0]);
-        let write = |path: &str| {
+        let quoted = |path: &str| {
             let path = root.join(path).display().to_string();
-            format!("echo 9 > \"{}\"", if cfg!(windows) { path.replace('/', "\\") } else { path })
+            format!("\"{}\"", if cfg!(windows) { path.replace('/', "\\") } else { path })
         };
+        let write = |path: &str| format!("echo 9 > {}", quoted(path));
         assert_eq!(outside(&write("a.txt")), ["a.txt"]);
         // Also if the agent fails, and if the file is new or gone.
         assert_eq!(outside(&format!("{} && exit 3", write("new.txt"))), ["new.txt"]);
         let delete = if cfg!(windows) { "del" } else { "rm" };
-        assert_eq!(outside(&write("new.txt").replace("echo 9 >", delete)), ["new.txt"]);
+        assert_eq!(outside(&format!("{delete} {}", quoted("new.txt"))), ["new.txt"]);
         // A hook would run with the next commit.
         fs::create_dir_all(root.join(".git/hooks")).unwrap();
         assert_eq!(outside(&write(".git/hooks/pre-commit")), [".git/hooks/pre-commit"]);
         // To ignore a file does not hide it if it was there before.
-        let hide = format!(
-            "{} && {}",
-            write("a.txt").replace('9', "8"),
-            write(".git/info/exclude").replace('9', "*")
-        );
+        let hide = format!("echo 8 > {} && echo a.txt > {}", quoted("a.txt"), quoted(".git/info/exclude"));
         assert_eq!(outside(&hide), [".git/info/exclude", "a.txt"]);
         let commit = format!(
             "git -C \"{}\" -c user.name=t -c user.email=t@t.invalid -c commit.gpgsign=false commit -q --no-verify --allow-empty -m x",
