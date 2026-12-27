@@ -9,7 +9,7 @@
 
 AI agents that work together leave files called *pieces*: short Markdown notes that say what an agent found, what that
 rests on and what is still open. The `datapuzz` command checks whether the evidence is real, and can stop agents
-whose work is not on record. Free and open. Experimental, version 0.2.7.
+whose work is not on record. Free and open. Experimental, version 0.2.8.
 
 ## What a piece looks like
 
@@ -405,7 +405,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - uses: furkankirmaci/datapuzz@v0.2.7
+      - uses: furkankirmaci/datapuzz@v0.2.8
         with:
           folder: puzzle
 ```
