@@ -92,5 +92,5 @@ jobs:
           git diff --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Show version ${GITHUB_REF_NAME#v} in the README" README.md docs/CI.md examples/ci
+          git commit -m "Show version ${GITHUB_REF_NAME#v} in the README" README.md docs/CI.md examples/ci container/Dockerfile
           git push origin main

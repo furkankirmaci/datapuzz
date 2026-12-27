@@ -81,6 +81,9 @@ addresses in `allowed-hosts`:
 datapuzz run code_reader "docker compose -f /full/path/to/container/compose.yml run --rm -T agent claude -p \"Work on the goal in puzzle\" --permission-mode acceptEdits" --key ../reader.key
 ```
 
+The container has `datapuzz` too, for the hook that `datapuzz init` sets up. After an update of datapuzz, change its
+version in `container/Dockerfile`, and start the agent once with `run --build --rm` in place of `run --rm`.
+
 ## Check evidence, tests and signatures
 
 ```

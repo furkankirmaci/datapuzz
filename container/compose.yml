@@ -7,6 +7,9 @@ services:
       - "${DATAPUZZ_COPY:?start this with datapuzz run}:/work"
     environment:
       ANTHROPIC_API_KEY:
+      # So that `datapuzz check` in the container knows that it is in a run, and whose.
+      DATAPUZZ_AUTHOR:
+      DATAPUZZ_COPY: /work
       HTTPS_PROXY: http://proxy:8888
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
     networks: [inside]
