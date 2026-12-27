@@ -8,7 +8,7 @@ steps:
   - checkout: self
     fetchDepth: 0
   - script: |
-      docker run --rm --user "$(id -u):0" -v "$PWD:/work" ghcr.io/furkankirmaci/datapuzz:0.3.2 \
+      docker run --rm --user "$(id -u):0" -v "$PWD:/work" ghcr.io/furkankirmaci/datapuzz:0.2.6 \
         datapuzz-ci "${TARGET#refs/heads/}" --report datapuzz-report.md
     displayName: datapuzz
     env:
