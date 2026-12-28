@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
@@ -10,6 +10,7 @@ use clap::{Args, Parser, Subcommand};
 use datapuzz::audit::{self, Audit, Rules};
 use datapuzz::enforce;
 use datapuzz::gate::{self, Outcome};
+use datapuzz::hook;
 use datapuzz::piece::Piece;
 use datapuzz::piece::Rel;
 use datapuzz::puzzle::Puzzle;
@@ -109,6 +110,14 @@ enum Command {
         #[arg(long)]
         hook: bool,
     },
+    /// For the hooks of Claude Code, which `datapuzz init` sets up. Reads what they send, and exits with 2 if the
+    /// agent left something unexplained
+    Hook {
+        #[arg(default_value = "puzzle")]
+        dir: PathBuf,
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+    },
     /// Print an audit report for people, as Markdown
     Report {
         #[arg(default_value = "puzzle")]
@@ -192,6 +201,18 @@ fn headline(p: &Piece) -> String {
     format!("{} ({intent} by {}{confidence}){to}", p.name, p.by)
 }
 
+/// Tells an agent on standard error what it still has to do.
+fn not_finished(found: impl Iterator<Item = String>, dir: &Path) -> ExitCode {
+    found.for_each(|line| eprintln!("{line}"));
+    let dir = dir.display();
+    eprintln!(
+        "Not finished: your work must be on record in {dir}. Read {dir}/README.md, then write a piece \
+         that names each file above, or correct your own piece. If the rules do not let you change a file, \
+         undo your change."
+    );
+    ExitCode::from(2)
+}
+
 fn main() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Init { dir, optional } => {
@@ -231,15 +252,12 @@ fn main() -> Result<ExitCode> {
                 if puzzle.problems.is_empty() && unseen.is_empty() {
                     return Ok(ExitCode::SUCCESS);
                 }
-                puzzle.problems.iter().for_each(|(name, problem)| eprintln!("mistake  {name}: {problem}"));
-                unseen.iter().for_each(|what| eprintln!("unseen   {what}"));
-                let dir = dir.display();
-                eprintln!(
-                    "Not finished: your work must be on record in {dir}. Read {dir}/README.md, then write a piece \
-                     that names each file above, or correct your own piece. If the rules do not let you change a file, \
-                     undo your change."
-                );
-                return Ok(ExitCode::from(2));
+                let mistakes =
+                    puzzle.problems.iter().map(|(name, problem)| format!("mistake  {name}: {problem}"));
+                return Ok(not_finished(
+                    mistakes.chain(unseen.iter().map(|w| format!("unseen   {w}"))),
+                    &dir,
+                ));
             }
             let gaps = puzzle.gaps(review);
             let failed = !puzzle.problems.is_empty() || !unseen.is_empty();
@@ -290,6 +308,15 @@ fn main() -> Result<ExitCode> {
             }
             if gaps.is_empty() {
                 println!("complete: {} pieces fit", puzzle.pieces.len());
+            }
+        }
+        Command::Hook { dir, root } => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let rules = Rules { since: Some("HEAD".into()), agent: agent(&root), ..Rules::default() };
+            let found = hook::hook(&input, &audit::audit(&dir, Some(&root), &rules)?, &dir, &root)?;
+            if !found.is_empty() {
+                return Ok(not_finished(found.into_iter(), &dir));
             }
         }
         Command::List { dir, root } => {

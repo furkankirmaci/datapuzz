@@ -381,7 +381,7 @@ From weakest to strongest. You can combine them.
 
 | | How | What it does |
 |---|---|---|
-| **Hooks** | `datapuzz init` | Claude Code cannot finish, and nobody can commit, while a changed file is named in no new piece, or only by agents that [may not change it](#set-rules). An agent with full access could go around this |
+| **Hooks** | `datapuzz init` | Claude Code cannot finish, and nobody can commit, while a changed file is named in no new piece, or only by agents that [may not change it](#set-rules). Claude does not answer for what you changed before your prompt. Everybody needs `datapuzz` installed. An agent with full access could go around this |
 | **A closed copy** | `datapuzz run AUTHOR COMMAND` | The agent works in a private copy of the project. Its work is taken over only if its pieces name every change and hide nothing, and if your rules allow each file |
 | **A required check** | [GitHub Actions](#github-actions) or [another pipeline](docs/CI.md) | A pull request fails without the pieces, or if it breaks the rules for `agents`. The agent cannot remove the check |
 
@@ -443,6 +443,7 @@ pieces, with only the guide and their file tools.
   agent that knows how `run` works could hide that.
 - The rules for `agents` limit what an agent changes, not what it reads. In `check --strict` they rest on `by`, so
   without signatures an agent can get around them with the name of another.
+- A file counts as explained if a new piece names it. Whether the piece says anything useful, only a reader can tell.
 - `--strict` only reports. It does not look at files that git ignores, or at commit messages.
 - Nothing here notices a message hidden in ordinary words, in the address of a link, in a picture or in the kind and
   number of spaces.

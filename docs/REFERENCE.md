@@ -25,6 +25,7 @@ All commands and options of `datapuzz`. The [README](../README.md) explains what
 | `datapuzz export [DIR]` | Typed JSON, for programs and for messages such as A2A or MCP |
 | `datapuzz key AUTHOR FILE` | Make a private key, and print the line for the signers file |
 | `datapuzz sign KEY PIECE...` | Sign pieces with a private key |
+| `datapuzz hook [DIR]` | For the hooks of Claude Code, which `init` sets up |
 
 `DIR` is `puzzle` if you leave it out.
 
@@ -33,7 +34,9 @@ All commands and options of `datapuzz`. The [README](../README.md) explains what
 `datapuzz init` in a git repository makes agents use the format:
 
 - **Claude Code** cannot end its turn, and neither can its sub-agents, while a changed file is not named in a new piece
-  (hooks in `.claude/settings.json`).
+  (hooks in `.claude/settings.json`). It answers only for what changed since your prompt, not for what you changed
+  before. Until it has explained its own changes, they still count in later turns, and so does what you change meanwhile.
+  A sub-agent is stopped once, since some cannot write. After that the main agent answers for its changes.
 - **Any agent that commits** is stopped by the git hook `pre-commit`. That applies to people too, who can commit with
   `--no-verify`.
 - `AGENTS.md` and `CLAUDE.md` tell agents the rule.
@@ -43,6 +46,12 @@ names, and block the commit.
 
 Existing files are added to, not replaced. Git hooks are not part of a clone, so run `datapuzz init` in each. Use
 `datapuzz init --optional` to force nobody.
+
+Whoever works in the project needs the `datapuzz` command. Without it the git hook stops the commit and says where to get
+it. The hooks for Claude Code then check nothing, and tell you so. Only a [check in CI](CI.md) does not depend on this.
+
+After an update from 0.2.10 or older, run `datapuzz init` again to get the new hooks, and name the changed
+`.claude/settings.json` in a piece. Everybody in the project then needs 0.2.11 or later.
 
 ## Run an agent
 
@@ -56,6 +65,7 @@ work is taken over only if
 - it wrote at least one piece, without mistakes and under its own name;
 - its new pieces name every file and folder that it created, changed or deleted. To quote a file that was there before
   is not enough: the piece must say what changed;
+- they also name files that only became executable, or no longer are. Windows does not have this;
 - nothing is hidden in the pieces, and it did not touch the pieces of others;
 - it did not touch the files that control agents and checks, or whatever else [your rules](#rules) protect.
 

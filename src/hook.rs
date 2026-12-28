@@ -1,0 +1,191 @@
+//! Answers the hooks of Claude Code. When a turn starts, it notes what is unexplained already. When the turn ends, only
+//! what came after that keeps the agent from finishing, so it need not explain the work of others.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::audit::{Audit, git};
+use crate::gate::hash_of;
+use crate::piece::EXTENSION;
+use crate::record;
+
+/// What Claude Code writes to the standard input of a hook, as far as it matters here.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Input {
+    hook_event_name: String,
+    session_id: String,
+    /// Only in sub-agents.
+    agent_id: String,
+    /// Whether a hook has kept this agent from finishing already.
+    stop_hook_active: bool,
+}
+
+/// What an agent does not answer for.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Start {
+    /// What was found -> hash of the file that it is about.
+    before: BTreeMap<String, Option<String>>,
+    /// Whether the agent finished since, with nothing left to explain.
+    done: bool,
+}
+
+struct Finding {
+    line: String,
+    key: String,
+    hash: Option<String>,
+}
+
+fn findings(audit: &Audit, dir: &Path, root: &Path) -> Vec<Finding> {
+    let mistakes = audit.puzzle.problems.iter().map(|(name, problem)| {
+        let line = format!("mistake  {name}: {problem}");
+        let hash = hash_of(&dir.join(format!("{name}{EXTENSION}")));
+        Finding { key: line.clone(), line, hash }
+    });
+    let unseen = audit.unseen.iter().map(|what| {
+        // The file comes first. Its name can have a colon too.
+        let file = what.rmatch_indices(": ").map(|(i, _)| &what[..i]).find_map(|name| {
+            let places = [root.join(name), dir.join(name), dir.join(format!("{name}{EXTENSION}"))];
+            places.into_iter().find(|p| fs::symlink_metadata(p).is_ok()).map(|p| (name, p))
+        });
+        // By the file and not by the words, which change when somebody quotes it.
+        let (key, hash) = file.map_or((what.as_str(), None), |(name, path)| (name, hash_of(&path)));
+        Finding { line: format!("unseen   {what}"), key: format!("unseen {key}"), hash }
+    });
+    mistakes.chain(unseen).collect()
+}
+
+/// The folder with one file for each session and sub-agent. Git does not track it. An agent that knows it could
+/// write there, so the check before a commit and the one in CI do not look at it.
+fn notes(root: &Path) -> Result<PathBuf> {
+    let path = git(root, &["rev-parse", "--git-path", "datapuzz-hook"])?.concat();
+    Ok(root.join(path.trim_end_matches(['\n', '\r'])))
+}
+
+/// Files of sessions that nobody has used for a month.
+fn clean(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a > Duration::from_secs(30 * 24 * 60 * 60)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Returns what keeps the agent from finishing. `input` is what Claude Code sent.
+pub fn hook(input: &str, audit: &Audit, dir: &Path, root: &Path) -> Result<Vec<String>> {
+    // Without a session nothing is known from before, so everything counts.
+    let input: Input = serde_json::from_str(input).unwrap_or_default();
+    let found = findings(audit, dir, root);
+    let lines = |found: Vec<Finding>| found.into_iter().map(|f| f.line).collect();
+    let starts = matches!(input.hook_event_name.as_str(), "UserPromptSubmit" | "SubagentStart");
+    if input.session_id.is_empty() {
+        return Ok(if starts { Vec::new() } else { lines(found) });
+    }
+    let folder = notes(root)?;
+    let id = record::hash(&format!("{}\n{}", input.session_id, input.agent_id));
+    let file = folder.join(format!("{id}.json"));
+    let old = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Start>(&t).ok());
+    let save = |start: &Start| -> Result<()> {
+        fs::create_dir_all(&folder)?;
+        fs::write(&file, serde_json::to_string(start)?)
+            .with_context(|| format!("cannot write {}", file.display()))
+    };
+    if starts {
+        // If the agent was interrupted, or still works, then what is unexplained can be its own.
+        if old.is_none_or(|o| o.done) {
+            clean(&folder);
+            save(&Start { before: found.into_iter().map(|f| (f.key, f.hash)).collect(), done: false })?;
+        }
+        return Ok(Vec::new());
+    }
+    // Once is enough for a sub-agent. It may be one that cannot write, and the main agent answers for it.
+    if input.hook_event_name == "SubagentStop" && input.stop_hook_active {
+        return Ok(Vec::new());
+    }
+    let mut start = old.unwrap_or_default();
+    let own: Vec<_> = found.into_iter().filter(|f| start.before.get(&f.key) != Some(&f.hash)).collect();
+    if own.is_empty() {
+        start.done = true;
+        save(&start)?;
+    }
+    Ok(lines(own))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::{Rules, audit};
+
+    #[test]
+    fn agents_answer_only_for_what_came_after_the_start() {
+        let root = std::env::temp_dir().join(format!("datapuzz-hook-{}", std::process::id()));
+        let dir = root.join("puzzle");
+        fs::create_dir_all(&dir).unwrap();
+        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+        for file in ["a.txt", "b.txt", "gone.txt"] {
+            write(file, "1");
+        }
+        write("puzzle/goal.puzz.md", "---\nby: lead\nintent: task\n---\nGo.\n");
+        git(&root, &["init", "-q"]).unwrap();
+        git(&root, &["add", "."]).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+        git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
+        let send = |event: &str, agent: &str, again: bool| {
+            let input = serde_json::json!({
+                "hook_event_name": event, "session_id": "s", "agent_id": agent, "stop_hook_active": again
+            });
+            let rules = Rules { since: Some("HEAD".into()), ..Rules::default() };
+            let audit = audit(&dir, Some(&root), &rules).unwrap();
+            hook(&input.to_string(), &audit, &dir, &root).unwrap()
+        };
+        let start = || assert_eq!(send("UserPromptSubmit", "", false), [""; 0]);
+        let stop = || send("Stop", "", false);
+        let names = |lines: &[String], parts: &[&str]| {
+            assert_eq!(lines.len(), parts.len(), "{lines:?}");
+            assert!(lines.iter().zip(parts).all(|(l, p)| l.contains(p)), "{lines:?}");
+        };
+
+        // Without a start everything counts, as before.
+        write("a.txt", "person");
+        fs::remove_file(root.join("gone.txt")).unwrap();
+        write("puzzle/bad.puzz.md", "psst");
+        assert_eq!(stop().len(), 3);
+        // A person did all this, and the agent only answers.
+        start();
+        names(&stop(), &[]);
+        // Its own change counts, also in a file that the person had changed.
+        start();
+        write("b.txt", "agent");
+        names(&stop(), &["b.txt"]);
+        write("a.txt", "agent");
+        names(&stop(), &["a.txt", "b.txt"]);
+        // The next turn does not make that the work of somebody else.
+        start();
+        names(&stop(), &["a.txt", "b.txt"]);
+        write(
+            "puzzle/x.puzz.md",
+            "---\nby: x\nintent: question\n---\nI changed a.txt and b.txt.\n## Needs\n- a: b\n",
+        );
+        names(&stop(), &[]);
+
+        // A sub-agent does not answer for the main agent, but the main agent for the sub-agent.
+        start();
+        write("c.txt", "main");
+        assert_eq!(send("SubagentStart", "1", false), [""; 0]);
+        names(&send("SubagentStop", "1", false), &[]);
+        assert_eq!(send("SubagentStart", "2", false), [""; 0]);
+        write("d.txt", "sub");
+        names(&send("SubagentStop", "2", false), &["d.txt"]);
+        names(&send("SubagentStop", "2", true), &[]);
+        names(&send("Stop", "", true), &["c.txt", "d.txt"]);
+        // Nothing of this gets into git.
+        assert!(!git(&root, &["status", "--porcelain", "-z"]).unwrap().concat().contains("hook"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

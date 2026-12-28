@@ -11,15 +11,69 @@ use crate::piece::Piece;
 
 const MARK: &str = "<!-- datapuzz -->";
 
-/// Adds our hook to the settings of Claude Code, and keeps everything else in them.
-fn add_hooks(settings: &str, command: &str) -> Result<String> {
+const RELEASES: &str = "https://github.com/furkankirmaci/datapuzz/releases";
+
+/// The commands for the hooks of Claude Code: when a turn starts, and when it ends.
+fn hook_commands(dir: &str) -> (String, String) {
+    let hook = format!("datapuzz hook \"${{CLAUDE_PROJECT_DIR}}/{dir}\" --root \"${{CLAUDE_PROJECT_DIR}}\"");
+    // 2 would keep Claude from reading the prompt.
+    let start = format!("if command -v datapuzz >/dev/null; then {hook} || exit 1; fi");
+    // Without the program 2 would send Claude back to work that it cannot do, so 1 only tells the person.
+    let stop = format!(
+        "if ! command -v datapuzz >/dev/null; then echo \"Nothing was checked: datapuzz, which keeps the record in \
+         {dir}, is not installed or not in the PATH. Get it from {RELEASES}\" >&2; exit 1; fi; {hook} || exit 2"
+    );
+    (start, stop)
+}
+
+/// The command up to version 0.2.10.
+fn old_hook_command(dir: &str) -> String {
+    format!(
+        "datapuzz check \"${{CLAUDE_PROJECT_DIR}}/{dir}\" --root \"${{CLAUDE_PROJECT_DIR}}\" --strict --hook || exit 2"
+    )
+}
+
+/// The git hook up to version 0.2.10.
+fn old_pre_commit(dir: &str) -> String {
+    format!(
+        "#!/bin/sh\n# datapuzz: agents must record their work\ndatapuzz check {dir} --strict --hook || exit 1\ndatapuzz seal {dir} && git add -- {dir}\n"
+    )
+}
+
+fn pre_commit(dir: &str) -> String {
+    format!(
+        "#!/bin/sh
+# datapuzz: agents must record their work
+if ! command -v datapuzz >/dev/null; then
+  echo \"Not committed: this project keeps a record of all changes in {dir}, and the program for it is missing.\" >&2
+  echo \"Get datapuzz from {RELEASES} and put it into a folder of your PATH.\" >&2
+  exit 1
+fi
+datapuzz check {dir} --strict --hook || exit 1
+datapuzz seal {dir} && git add -- {dir}
+"
+    )
+}
+
+/// Adds our hooks to the settings of Claude Code, and keeps everything else in them. Hooks of an older
+/// version are replaced.
+fn add_hooks(settings: &str, dir: &str) -> Result<String> {
+    let (start, stop) = hook_commands(dir);
+    let old = old_hook_command(dir);
     let mut all: Value = if settings.trim().is_empty() { json!({}) } else { serde_json::from_str(settings)? };
     let hooks = all.as_object_mut().context("is not an object")?.entry("hooks").or_insert(json!({}));
-    for event in ["Stop", "SubagentStop"] {
+    let events =
+        [("UserPromptSubmit", &start), ("SubagentStart", &start), ("Stop", &stop), ("SubagentStop", &stop)];
+    for (event, command) in events {
         let hooks = hooks.as_object_mut().context("'hooks' is not an object")?;
         let list = hooks.entry(event).or_insert(json!([]));
         let list = list.as_array_mut().with_context(|| format!("'{event}' is not a list"))?;
-        if !list.iter().any(|h| h.to_string().contains("datapuzz check")) {
+        let all = list.iter_mut().filter_map(|h| h.get_mut("hooks")?.as_array_mut()).flatten();
+        for ours in all.filter_map(|h| h.get_mut("command")).filter(|c| **c == json!(old)) {
+            *ours = json!(command);
+        }
+        let known = |h: &Value| ["datapuzz check", "datapuzz hook"].iter().any(|c| h.to_string().contains(c));
+        if !list.iter().any(known) {
             list.push(json!({"hooks": [{"type": "command", "command": command}]}));
         }
     }
@@ -65,10 +119,7 @@ pub fn enforce(root: &Path, dir: &str) -> Result<(Vec<String>, Option<String>)> 
     // Everything is prepared first, so that a mistake leaves the project as it was.
     let mut files: Vec<(String, String)> = Vec::new();
     let settings = ".claude/settings.json";
-    let command = format!(
-        "datapuzz check \"${{CLAUDE_PROJECT_DIR}}/{dir}\" --root \"${{CLAUDE_PROJECT_DIR}}\" --strict --hook || exit 2"
-    );
-    let text = add_hooks(&read(&root.join(settings))?, &command);
+    let text = add_hooks(&read(&root.join(settings))?, dir);
     files.push((settings.into(), text.with_context(|| format!("cannot add to {settings}"))?));
     for name in ["AGENTS.md", "CLAUDE.md"] {
         let old = read(&root.join(name))?;
@@ -92,14 +143,11 @@ pub fn enforce(root: &Path, dir: &str) -> Result<(Vec<String>, Option<String>)> 
     let hooks = git(root, &["rev-parse", "--git-path", "hooks"])?;
     let hooks = root.join(PathBuf::from(hooks.first().context("no folder for git hooks")?.trim()));
     let hook = hooks.join("pre-commit");
-    let script = format!(
-        "#!/bin/sh\n# datapuzz: agents must record their work\ndatapuzz check {dir} --strict --hook || exit 1\ndatapuzz seal {dir} && git add -- {dir}\n"
-    );
     let old = read(&hook)?;
     let mut warning = None;
-    if old.is_empty() {
+    if old.is_empty() || old == old_pre_commit(dir) {
         fs::create_dir_all(&hooks)?;
-        fs::write(&hook, script)?;
+        fs::write(&hook, pre_commit(dir))?;
         #[cfg(unix)]
         fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     } else if !old.contains("datapuzz check") {
@@ -131,14 +179,39 @@ mod tests {
     fn settings_are_kept() {
         let old =
             r#"{"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}"#;
-        let new = add_hooks(old, "datapuzz check p").unwrap();
+        let (start, stop) = hook_commands("p");
+        let new = add_hooks(old, "p").unwrap();
         let v: Value = serde_json::from_str(&new).unwrap();
         assert_eq!(v["model"], "x");
         assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "mine");
-        assert_eq!(v["hooks"]["Stop"][1]["hooks"][0]["command"], "datapuzz check p");
+        assert_eq!(v["hooks"]["Stop"][1]["hooks"][0]["command"], stop);
+        assert_eq!(v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"], start);
         assert_eq!(v["hooks"]["SubagentStop"].as_array().unwrap().len(), 1);
-        assert_eq!(add_hooks(&new, "datapuzz check p").unwrap(), new, "not added twice");
+        assert_eq!(add_hooks(&new, "p").unwrap(), new, "not added twice");
+        // What version 0.2.10 wrote.
+        let older = new.replace(&json!(stop).to_string(), &json!(old_hook_command("p")).to_string());
+        assert!(older != new && !older.contains("Nothing was checked"));
+        assert_eq!(add_hooks(&older, "p").unwrap(), new, "replaced");
+        // One that somebody changed stays.
+        let own = older.replace("--strict", "--strict --tests");
+        assert_eq!(add_hooks(&own, "p").unwrap(), own);
         assert!(add_hooks("[]", "x").is_err() && add_hooks("{ // note\n}", "x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_program_is_explained() {
+        let (start, stop) = hook_commands("puzzle");
+        for (script, code, says) in
+            [(start, 0, ""), (stop, 1, "Nothing was checked"), (pre_commit("puzzle"), 1, "Not committed")]
+        {
+            let sh =
+                std::process::Command::new("/bin/sh").args(["-c", &script]).env("PATH", "/none").output();
+            let out = sh.unwrap();
+            let text = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(code), "{text}");
+            assert!(text.starts_with(says) && text.contains(RELEASES) != says.is_empty(), "{text}");
+        }
     }
 
     #[test]
@@ -160,7 +233,11 @@ mod tests {
         let first = fs::read_to_string(root.join("AGENTS.md")).unwrap();
         enforce(&root, "puzzle").unwrap();
         assert_eq!(fs::read_to_string(root.join("AGENTS.md")).unwrap(), first);
-        fs::write(root.join(".git/hooks/pre-commit"), "#!/bin/sh\nmine\n").unwrap();
+        let hook = root.join(".git/hooks/pre-commit");
+        fs::write(&hook, old_pre_commit("puzzle")).unwrap();
+        assert_eq!(enforce(&root, "puzzle").unwrap().1, None);
+        assert_eq!(fs::read_to_string(&hook).unwrap(), pre_commit("puzzle"));
+        fs::write(&hook, "#!/bin/sh\nmine\n").unwrap();
         assert!(enforce(&root, "puzzle").unwrap().1.is_some());
         assert!(fs::read_to_string(root.join(".git/hooks/pre-commit")).unwrap().contains("mine"));
         assert!(enforce(&root, "../x").is_err() && enforce(&root, "a; b").is_err());
