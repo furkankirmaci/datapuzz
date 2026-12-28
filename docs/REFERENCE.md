@@ -174,8 +174,20 @@ has the hash of the line before, of the piece and of the files that it quotes. S
   quote is still in the last commit, because another agent may already have fixed the line.
 
 Someone could still write a whole new record. `--strict` compares it with the one in git, and `seal` prints a `head`
-that you can keep elsewhere. If two branches both added to the record, take the one from the main branch and run
-`datapuzz seal` again.
+that you can keep elsewhere.
+
+If two branches both added to the record, git reports a conflict when you merge them. Take the record of the main branch,
+and add your pieces to it again:
+
+```
+git checkout main -- puzzle/record.log
+datapuzz seal
+git add puzzle
+git commit
+```
+
+This works in both directions. `check` accepts the other record only during a merge, and only if no piece from your
+branch is missing in it or changed.
 
 ## Use pieces in your own program
 

@@ -49,6 +49,12 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
 }
 
 impl Record {
+    /// Whether all pieces of `other` are in this record too, unchanged.
+    pub fn keeps(&self, other: &Self) -> bool {
+        let kept = |e: &Entry| self.of(&e.piece).is_some_and(|own| own.sha256 == e.sha256);
+        self.problem.is_none() && other.problem.is_none() && other.entries.iter().all(kept)
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut out = Self::default();
         for (i, line) in text.lines().enumerate() {

@@ -339,6 +339,18 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>> {
     Ok(text.split('\0').filter(|s| !s.is_empty()).map(Into::into).collect())
 }
 
+/// The commits that are being merged into the last commit, if that is what `since` names.
+fn merging(root: &Path, since: &str) -> Result<Vec<String>> {
+    let commit =
+        |r: &str| git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{r}^{{commit}}")]);
+    let path = git(root, &["rev-parse", "--git-path", "MERGE_HEAD"])?.concat();
+    let heads = fs::read_to_string(root.join(path.trim_end_matches(['\n', '\r']))).unwrap_or_default();
+    if heads.is_empty() || commit(since)? != commit("HEAD")? {
+        return Ok(Vec::new());
+    }
+    Ok(heads.lines().map(Into::into).collect())
+}
+
 fn find_empty(dir: &Path, path: &str, ignored: &BTreeSet<String>, out: &mut Vec<String>) -> Result<()> {
     let mut empty = true;
     for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
@@ -385,11 +397,12 @@ pub fn changes(
     if above.any(|p| is_link(&root.join(p))) || is_link(dir) {
         out.push(format!("{}: is a link. The puzzle must be a real folder", dir.display()));
     }
-    let was = |name: &str| match &place {
+    let was_in = |revision: &str, name: &str| match &place {
         // From the project, because the folder could have become a repository of its own.
-        Some(place) => old_file(root, since, &place.join(name).to_string_lossy().replace('\\', "/")),
-        None => old_file(dir, since, name),
+        Some(place) => old_file(root, revision, &place.join(name).to_string_lossy().replace('\\', "/")),
+        None => old_file(dir, revision, name),
     };
+    let was = |name: &str| was_in(since, name);
     let mut names = BTreeSet::new();
     for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
         names.insert(entry?.file_name().to_string_lossy().into_owned());
@@ -412,7 +425,20 @@ pub fn changes(
     // The record only grows. Without the file in the old revision there is nothing to compare.
     if let Some(old) = was(record::FILE)? {
         let now = fs::read_to_string(dir.join(record::FILE)).unwrap_or_default();
-        if !old.lines().eq(now.lines().take(old.lines().count())) {
+        let goes_on = |old: &str| old.lines().eq(now.lines().take(old.lines().count()));
+        // In a merge it can also go on from the record of the other branch, if nothing from here is lost.
+        let merged = || -> Result<bool> {
+            if !record::Record::parse(&now).keeps(&record::Record::parse(&old)) {
+                return Ok(false);
+            }
+            for other in merging(root, since)? {
+                if was_in(&other, record::FILE)?.is_some_and(|r| goes_on(&r)) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        if !goes_on(&old) && !merged()? {
             out.push(format!("{}: entries from {since} were changed or removed", record::FILE));
         }
     }
@@ -624,6 +650,55 @@ mod tests {
         assert!(has("no key for its author") && has("stopped after 1 seconds"), "{:?}", a.puzzle.problems);
         crate::sign::new_key("a", &root.join("a.key")).unwrap();
         assert!(unseen(&dir, &root, "HEAD").unwrap().iter().any(|u| u.contains("is a private key")));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_merge_goes_on_from_either_record() {
+        let root = std::env::temp_dir().join(format!("datapuzz-merge-{}", std::process::id()));
+        let dir = root.join("puzzle");
+        fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+            git(&root, &[&who[..], args].concat())
+        };
+        let save = |name: &str| {
+            let text = format!("---\nby: {name}\nintent: question\n---\n{name}\n## Needs\n- a: b\n");
+            fs::write(dir.join(format!("{name}.puzz.md")), text).unwrap();
+            record::seal(&dir, Some(&root)).unwrap();
+            run(&["add", "."]).unwrap();
+            run(&["commit", "-qm", name]).unwrap();
+        };
+        let lost = |since: &str| {
+            let found = changes(&dir, &root, since, &Policy::default(), false).unwrap().0;
+            found.iter().any(|f| f.contains("were changed or removed"))
+        };
+        run(&["init", "-q", "-b", "main"]).unwrap();
+        save("first");
+        run(&["switch", "-qc", "mine"]).unwrap();
+        save("here");
+        run(&["switch", "-q", "main"]).unwrap();
+        save("there");
+        run(&["switch", "-q", "mine"]).unwrap();
+        let theirs = || run(&["checkout", "main", "--", "puzzle/record.log"]).unwrap();
+        // Not without a merge.
+        theirs();
+        record::seal(&dir, Some(&root)).unwrap();
+        assert!(lost("HEAD"));
+        run(&["reset", "-q", "--hard"]).unwrap();
+
+        assert!(run(&["merge", "-q", "main"]).is_err(), "both added to the record");
+        theirs();
+        assert!(lost("HEAD"), "the piece from here is not in the record");
+        record::seal(&dir, Some(&root)).unwrap();
+        assert!(!lost("HEAD") && !lost("main"));
+        // What was recorded here cannot be changed on the way.
+        let piece = dir.join("here.puzz.md");
+        let text = fs::read_to_string(&piece).unwrap();
+        fs::write(&piece, text.replace("- a: b", "- a: c")).unwrap();
+        theirs();
+        record::seal(&dir, Some(&root)).unwrap();
+        assert!(lost("HEAD"));
         fs::remove_dir_all(&root).unwrap();
     }
 
