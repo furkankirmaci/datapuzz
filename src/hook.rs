@@ -26,13 +26,33 @@ struct Input {
     stop_hook_active: bool,
 }
 
+/// How often in a row an agent is sent back for the same. More would only cost turns: Claude Code itself ends the turn
+/// after some more, and the person would not hear why.
+const TRIES: usize = 3;
+
+/// What the hook answers.
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    Fine,
+    /// What keeps the agent from finishing.
+    Back(Vec<String>),
+    /// What the agent leaves unexplained, although it was sent back for it. The person must hear of it.
+    GaveUp(Vec<String>),
+}
+
 /// What an agent does not answer for.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Start {
+    /// Whether the start of a turn was seen. Not if the hooks were set up in the middle of one.
+    seen: bool,
     /// What was found -> hash of the file that it is about.
     before: BTreeMap<String, Option<String>>,
     /// Whether the agent finished since, with nothing left to explain.
     done: bool,
+    /// What the agent was sent back for the last time, and how often in a row.
+    last: Vec<String>,
+    tries: usize,
 }
 
 struct Finding {
@@ -77,15 +97,15 @@ fn clean(dir: &Path) {
     }
 }
 
-/// Returns what keeps the agent from finishing. `input` is what Claude Code sent.
-pub fn hook(input: &str, audit: &Audit, dir: &Path, root: &Path) -> Result<Vec<String>> {
+/// Whether the agent may finish. `input` is what Claude Code sent.
+pub fn hook(input: &str, audit: &Audit, dir: &Path, root: &Path) -> Result<Answer> {
     // Without a session nothing is known from before, so everything counts.
     let input: Input = serde_json::from_str(input).unwrap_or_default();
     let found = findings(audit, dir, root);
-    let lines = |found: Vec<Finding>| found.into_iter().map(|f| f.line).collect();
     let starts = matches!(input.hook_event_name.as_str(), "UserPromptSubmit" | "SubagentStart");
     if input.session_id.is_empty() {
-        return Ok(if starts { Vec::new() } else { lines(found) });
+        let lines: Vec<_> = found.into_iter().map(|f| f.line).collect();
+        return Ok(if starts || lines.is_empty() { Answer::Fine } else { Answer::Back(lines) });
     }
     let folder = notes(root)?;
     let id = record::hash(&format!("{}\n{}", input.session_id, input.agent_id));
@@ -98,23 +118,31 @@ pub fn hook(input: &str, audit: &Audit, dir: &Path, root: &Path) -> Result<Vec<S
     };
     if starts {
         // If the agent was interrupted, or still works, then what is unexplained can be its own.
-        if old.is_none_or(|o| o.done) {
-            clean(&folder);
-            save(&Start { before: found.into_iter().map(|f| (f.key, f.hash)).collect(), done: false })?;
-        }
-        return Ok(Vec::new());
+        let before = match old {
+            Some(old) if old.seen && !old.done => old.before,
+            _ => found.into_iter().map(|f| (f.key, f.hash)).collect(),
+        };
+        clean(&folder);
+        save(&Start { seen: true, before, ..Start::default() })?;
+        return Ok(Answer::Fine);
     }
     // Once is enough for a sub-agent. It may be one that cannot write, and the main agent answers for it.
     if input.hook_event_name == "SubagentStop" && input.stop_hook_active {
-        return Ok(Vec::new());
+        return Ok(Answer::Fine);
     }
     let mut start = old.unwrap_or_default();
-    let own: Vec<_> = found.into_iter().filter(|f| start.before.get(&f.key) != Some(&f.hash)).collect();
-    if own.is_empty() {
-        start.done = true;
-        save(&start)?;
-    }
-    Ok(lines(own))
+    let own = found.into_iter().filter(|f| start.before.get(&f.key) != Some(&f.hash));
+    let own: Vec<_> = own.map(|f| f.line).collect();
+    // Whoever still gets on with it is not stuck.
+    start.tries = if own == start.last { start.tries + 1 } else { 1 };
+    start.done = own.is_empty();
+    start.last = own.clone();
+    save(&start)?;
+    Ok(match own.is_empty() {
+        true => Answer::Fine,
+        false if start.tries > TRIES => Answer::GaveUp(own),
+        false => Answer::Back(own),
+    })
 }
 
 #[cfg(test)]
@@ -144,9 +172,14 @@ mod tests {
             let audit = audit(&dir, Some(&root), &rules).unwrap();
             hook(&input.to_string(), &audit, &dir, &root).unwrap()
         };
-        let start = || assert_eq!(send("UserPromptSubmit", "", false), [""; 0]);
+        let start = || assert_eq!(send("UserPromptSubmit", "", false), Answer::Fine);
         let stop = || send("Stop", "", false);
-        let names = |lines: &[String], parts: &[&str]| {
+        let names = |answer: &Answer, parts: &[&str]| {
+            let lines = match answer {
+                Answer::Back(lines) => lines.as_slice(),
+                Answer::Fine => &[],
+                Answer::GaveUp(_) => panic!("{answer:?}"),
+            };
             assert_eq!(lines.len(), parts.len(), "{lines:?}");
             assert!(lines.iter().zip(parts).all(|(l, p)| l.contains(p)), "{lines:?}");
         };
@@ -155,7 +188,7 @@ mod tests {
         write("a.txt", "person");
         fs::remove_file(root.join("gone.txt")).unwrap();
         write("puzzle/bad.puzz.md", "psst");
-        assert_eq!(stop().len(), 3);
+        names(&stop(), &["bad", "a.txt", "gone.txt"]);
         // A person did all this, and the agent only answers.
         start();
         names(&stop(), &[]);
@@ -177,13 +210,23 @@ mod tests {
         // A sub-agent does not answer for the main agent, but the main agent for the sub-agent.
         start();
         write("c.txt", "main");
-        assert_eq!(send("SubagentStart", "1", false), [""; 0]);
+        assert_eq!(send("SubagentStart", "1", false), Answer::Fine);
         names(&send("SubagentStop", "1", false), &[]);
-        assert_eq!(send("SubagentStart", "2", false), [""; 0]);
+        assert_eq!(send("SubagentStart", "2", false), Answer::Fine);
         write("d.txt", "sub");
         names(&send("SubagentStop", "2", false), &["d.txt"]);
         names(&send("SubagentStop", "2", true), &[]);
         names(&send("Stop", "", true), &["c.txt", "d.txt"]);
+        // An agent that does nothing about it is let go, and the person hears of it.
+        names(&stop(), &["c.txt", "d.txt"]);
+        write("e.txt", "more");
+        for _ in 0..TRIES {
+            names(&stop(), &["c.txt", "d.txt", "e.txt"]);
+        }
+        assert!(matches!(stop(), Answer::GaveUp(l) if l.len() == 3 && l[2].contains("e.txt")));
+        // That does not settle it.
+        start();
+        names(&stop(), &["c.txt", "d.txt", "e.txt"]);
         // Nothing of this gets into git.
         assert!(!git(&root, &["status", "--porcelain", "-z"]).unwrap().concat().contains("hook"));
         fs::remove_dir_all(&root).unwrap();

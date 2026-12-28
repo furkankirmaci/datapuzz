@@ -33,10 +33,11 @@ All commands and options of `datapuzz`. The [README](../README.md) explains what
 
 `datapuzz init` in a git repository makes agents use the format:
 
-- **Claude Code** cannot end its turn, and neither can its sub-agents, while a changed file is not named in a new piece
-  (hooks in `.claude/settings.json`). It answers only for what changed since your prompt, not for what you changed
+- **Claude Code** is sent back when it wants to end its turn while a changed file is not named in a new piece
+  (hooks in `.claude/settings.json`). After three times without progress it may finish, and you see a warning with
+  what is missing. So this is a strong reminder, and the git hook and CI are what stops the change. It answers only for what changed since your prompt, not for what you changed
   before. Until it has explained its own changes, they still count in later turns, and so does what you change meanwhile.
-  A sub-agent is stopped once, since some cannot write. After that the main agent answers for its changes.
+  A sub-agent is sent back once, since some cannot write. After that the main agent answers for its changes.
 - **Any agent that commits** is stopped by the git hook `pre-commit`. That applies to people too, who can commit with
   `--no-verify`.
 - `AGENTS.md` and `CLAUDE.md` tell agents the rule.

@@ -10,7 +10,7 @@ use clap::{Args, Parser, Subcommand};
 use datapuzz::audit::{self, Audit, Rules};
 use datapuzz::enforce;
 use datapuzz::gate::{self, Outcome};
-use datapuzz::hook;
+use datapuzz::hook::{self, Answer};
 use datapuzz::piece::Piece;
 use datapuzz::piece::Rel;
 use datapuzz::puzzle::Puzzle;
@@ -80,7 +80,7 @@ fn agent(root: &Path) -> Option<String> {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create a puzzle folder with the guide, and make agents use it: they cannot finish or commit without
+    /// Create a puzzle folder with the guide, and make agents use it: nobody can commit without
     Init {
         #[arg(default_value = "puzzle")]
         dir: PathBuf,
@@ -314,9 +314,19 @@ fn main() -> Result<ExitCode> {
             let mut input = String::new();
             std::io::stdin().read_to_string(&mut input)?;
             let rules = Rules { since: Some("HEAD".into()), agent: agent(&root), ..Rules::default() };
-            let found = hook::hook(&input, &audit::audit(&dir, Some(&root), &rules)?, &dir, &root)?;
-            if !found.is_empty() {
-                return Ok(not_finished(found.into_iter(), &dir));
+            match hook::hook(&input, &audit::audit(&dir, Some(&root), &rules)?, &dir, &root)? {
+                Answer::Fine => {}
+                Answer::Back(found) => return Ok(not_finished(found.into_iter(), &dir)),
+                Answer::GaveUp(found) => {
+                    let text = format!(
+                        "datapuzz: Claude finished without a record of all its work, although it was asked for it:\n{}\n\
+                         Ask Claude to explain this in {}, or undo it. The check before a commit still counts it.",
+                        found.join("\n"),
+                        dir.display()
+                    );
+                    // Claude Code shows this to the person.
+                    println!("{}", json!({ "systemMessage": text }));
+                }
             }
         }
         Command::List { dir, root } => {

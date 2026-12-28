@@ -1,4 +1,4 @@
-//! Sets up a project so that agents cannot finish or commit work that no piece tells of.
+//! Sets up a project so that agents are reminded of work that no piece tells of, and nobody can commit it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
