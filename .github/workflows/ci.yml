@@ -9,11 +9,18 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          # In the image that the Dockerfile builds with. To do the same on your computer, see CONTRIBUTING.md.
+          - { os: ubuntu-latest, container: "rust:1" }
+          # Windows cannot run in such a container.
+          - { os: windows-latest, container: "" }
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup default stable
+      - if: ${{ !matrix.container }}
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup component add clippy rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
