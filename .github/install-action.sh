@@ -46,7 +46,8 @@ if [ -z "$want" ] || [ "$want" != "$got" ]; then
   exit 1
 fi
 case $file in
-  *.zip) unzip -oq "$file" ;;
+  # The tar of Windows itself. It knows zip, which the one of Git does not, and unzip is not on every computer.
+  *.zip) "${SYSTEMROOT//\\//}/System32/tar.exe" -xf "$file" ;;
   *) tar -xzf "$file" ;;
 esac
 mv datapuzz datapuzz.exe "$target/" 2>/dev/null || [ -e "$target/datapuzz" ] || [ -e "$target/datapuzz.exe" ]
