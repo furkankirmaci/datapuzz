@@ -16,8 +16,65 @@ use crate::puzzle::Puzzle;
 use crate::record;
 use crate::sign;
 
-/// Path from the project folder with `/` -> content. An empty folder ends in `/`.
-type Files = BTreeMap<String, Vec<u8>>;
+/// Path from the project folder with `/` -> file. An empty folder ends in `/`.
+type Files = BTreeMap<String, File>;
+
+/// What git keeps of a file.
+#[derive(Debug, Default, PartialEq)]
+struct File {
+    content: Vec<u8>,
+    executable: bool,
+}
+
+impl File {
+    /// Without `modes`, no file counts as executable.
+    fn read(path: &Path, modes: bool) -> Result<Self> {
+        let read = || Ok::<_, std::io::Error>((fs::read(path)?, modes && is_executable(path)?));
+        let (content, executable) = read().with_context(|| format!("cannot read {}", path.display()))?;
+        Ok(Self { content, executable })
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.content).into_owned()
+    }
+
+    fn write(&self, path: &Path, modes: bool) -> Result<()> {
+        let write = || {
+            fs::write(path, &self.content)?;
+            if modes && is_executable(path)? != self.executable {
+                set_executable(path, self.executable)?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        write().with_context(|| format!("cannot write {}", path.display()))
+    }
+}
+
+/// Whether the owner may run the file, which is what git looks at.
+#[cfg(unix)]
+fn is_executable(path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(fs::metadata(path)?.permissions().mode() & 0o100 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+/// Whoever may read the file may then also run it, or nobody may.
+#[cfg(unix)]
+fn set_executable(path: &Path, on: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(path)?.permissions().mode();
+    let mode = if on { mode | ((mode & 0o444) >> 2) } else { mode & !0o111 };
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_executable(_: &Path, _: bool) -> std::io::Result<()> {
+    Ok(())
+}
 
 #[derive(Debug)]
 pub enum Outcome {
@@ -50,7 +107,7 @@ fn git_files(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// The hash of a file, or of the place that a link names.
-fn hash_of(path: &Path) -> Option<String> {
+pub(crate) fn hash_of(path: &Path) -> Option<String> {
     let link = fs::read_link(path).map(|l| l.to_string_lossy().into_owned().into_bytes());
     link.or_else(|_| fs::read(path)).ok().map(|c| record::hash_bytes(&c))
 }
@@ -123,7 +180,7 @@ fn state(root: &Path, git_files: &[PathBuf], more: &State) -> Result<State> {
 
 const HEAD: &str = "the last commit";
 
-fn read_all(dir: &Path, path: &str, out: &mut Files, links: &mut Vec<String>) -> Result<()> {
+fn read_all(dir: &Path, path: &str, modes: bool, out: &mut Files, links: &mut Vec<String>) -> Result<()> {
     let mut empty = true;
     for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
         let entry = entry?;
@@ -135,13 +192,13 @@ fn read_all(dir: &Path, path: &str, out: &mut Files, links: &mut Vec<String>) ->
         } else if kind.is_symlink() {
             links.push(below);
         } else if kind.is_dir() {
-            read_all(&entry.path(), &format!("{below}/"), out, links)?;
+            read_all(&entry.path(), &format!("{below}/"), modes, out, links)?;
         } else {
-            out.insert(below, fs::read(entry.path())?);
+            out.insert(below, File::read(&entry.path(), modes)?);
         }
     }
     if empty && !path.is_empty() {
-        out.insert(path.into(), Vec::new());
+        out.insert(path.into(), File::default());
     }
     Ok(())
 }
@@ -246,6 +303,9 @@ fn run_in_copy(
     if let Some(path) = paths.iter().find(|p| is_private_key(&root.join(p))) {
         bail!("{path} is a private key, and the agent would get it. Move it out of the project");
     }
+    // Where git does not trust the file system with this, as on a Windows drive, neither do we.
+    let modes = git(root, &["config", "--type=bool", "core.fileMode"]).ok();
+    let modes = cfg!(unix) && modes.is_none_or(|m| m.concat().trim() != "false");
     let real = fs::canonicalize(root)?;
     let copy = long(&private_dir("run")?);
     let mut before = Files::new();
@@ -256,7 +316,7 @@ fn run_in_copy(
             let to = copy.join(&path);
             fs::create_dir_all(to.parent().unwrap_or(&copy))?;
             fs::copy(&from, &to)?;
-            before.insert(path, fs::read(&to)?);
+            before.insert(path, File::read(&to, modes)?);
         }
     }
     let watched = git_files(root)?;
@@ -291,7 +351,7 @@ fn run_in_copy(
     outside.extend(changed.filter(|(p, h)| others.get(p) != Some(h)).map(|(p, _)| p));
 
     let (mut after, mut links) = (Files::new(), Vec::new());
-    read_all(&copy, "", &mut after, &mut links)?;
+    read_all(&copy, "", modes, &mut after, &mut links)?;
     problems.extend(links.into_iter().map(|l| format!("{l}: links to other places are not allowed")));
     let gone = before.keys().filter(|p| !after.contains_key(*p));
     let changed: Vec<&String> =
@@ -318,19 +378,17 @@ fn run_in_copy(
 
     // A program that the agent left behind can still write to its copy, but not to this one.
     let checked = Temporary(private_dir("checked")?);
-    for (path, content) in &after {
+    for (path, file) in &after {
         let to = checked.0.join(path);
         if path.ends_with('/') {
             fs::create_dir_all(&to)?;
         } else {
             fs::create_dir_all(to.parent().unwrap_or(&checked.0))?;
-            fs::write(&to, content)?;
+            fs::write(&to, &file.content)?;
         }
     }
     fs::create_dir_all(checked.0.join(&dir))?;
-    let old = |_: &Path, file: &str| {
-        before.get(file.trim_start_matches("./")).map(|c| String::from_utf8_lossy(c).into_owned())
-    };
+    let old = |_: &Path, file: &str| before.get(file.trim_start_matches("./")).map(File::text);
     let folder = checked.0.join(&dir);
     let puzzle = Puzzle::load_with(&folder, Some(&checked.0), record::Record::load(&folder)?, &old)?;
     let (mut said, mut own) = (Said::default(), Vec::new());
@@ -342,13 +400,13 @@ fn run_in_copy(
             problems.push(format!("{path}: only pieces belong in the puzzle folder"));
             continue;
         };
-        let old = before.get(*path).map(|c| String::from_utf8_lossy(c).into_owned());
+        let old = before.get(*path).map(File::text);
         let old = old.map(|t| crate::piece::Piece::parse(name, &t));
         if old.is_some_and(|o| o.map_or(true, |o| o.by != author)) || !after.contains_key(*path) {
             problems.push(format!("{path}: is not a piece that {author} may change or delete"));
             continue;
         }
-        let text = String::from_utf8_lossy(&after[*path]);
+        let text = after[*path].text();
         problems.extend(hidden_text(&text).into_iter().map(|h| format!("{path}: {h}")));
         if puzzle.pieces.get(name).is_some_and(|p| p.by != author) {
             problems.push(format!("{path}: 'by' must be {author}"));
@@ -376,7 +434,7 @@ fn run_in_copy(
     // Until the end, so that no other run comes between this look and the writing.
     let mut taken = Taken::writing(root)?;
     for path in &changed {
-        if fs::read(root.join(path)).ok().as_ref() != before.get(*path) && !path.ends_with('/') {
+        if File::read(&root.join(path), modes).ok().as_ref() != before.get(*path) && !path.ends_with('/') {
             problems.push(format!("{path}: someone else changed it in the meantime"));
         }
     }
@@ -391,7 +449,7 @@ fn run_in_copy(
         } else if after.contains_key(*path) {
             fs::create_dir_all(to.parent().unwrap_or(root))?;
             // What was checked, even if something still writes to the copy.
-            fs::write(&to, &after[*path])?;
+            after[*path].write(&to, modes)?;
         } else {
             fs::remove_file(&to)?;
         }
@@ -500,6 +558,31 @@ mod tests {
             Outcome::Rejected(p, _) => assert!(p.iter().any(|p| p.contains(part)), "{part}: {p:?}"),
             Outcome::Accepted(files) => panic!("{part}: accepted {files:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_stay_executable() {
+        let root = project("modes");
+        let runs = |file: &str| is_executable(&root.join(file)).unwrap();
+        fs::write(root.join("tool.sh"), "x").unwrap();
+        set_executable(&root.join("tool.sh"), true).unwrap();
+        let mine = piece("ann", "I made a.txt and new.sh executable, and changed tool.sh");
+        let files = [("puzzle/q.puzz.md", mine.as_str()), ("new.sh", "x")];
+        let modes = " && chmod +x new.sh a.txt && echo 2 > tool.sh";
+        match agent(&root, &files, modes) {
+            Outcome::Accepted(files) => assert_eq!(files, ["a.txt", "new.sh", "puzzle/q.puzz.md", "tool.sh"]),
+            Outcome::Rejected(p, _) => panic!("{p:?}"),
+        }
+        assert!(runs("a.txt") && runs("new.sh") && runs("tool.sh") && !runs("puzzle/q.puzz.md"));
+        // Nobody would hear of it otherwise.
+        let other = [("puzzle/r.puzz.md", &*piece("ann", "x"))];
+        rejected(&root, &other, " && chmod -x tool.sh", "tool.sh: no new piece names this change");
+        // Git can be told not to look at it.
+        git(&root, &["config", "core.fileMode", "false"]).unwrap();
+        assert!(matches!(agent(&root, &other, " && chmod -x tool.sh"), Outcome::Accepted(_)));
+        assert!(runs("tool.sh"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
