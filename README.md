@@ -429,10 +429,13 @@ There is an image that needs no root, with examples for each. See
 - [The record](docs/REFERENCE.md#the-record), and what to do when two branches added to it
 - [Python and Rust](docs/REFERENCE.md#use-pieces-in-your-own-program): read pieces in your own program
 
-## Example
+## Examples
 
-[examples/checkout-bug](examples/checkout-bug) is a real run: three AI agents found the cause of an error by writing
-pieces, with only the guide and their file tools.
+- [examples/checkout-bug](examples/checkout-bug) is a real run: three AI agents found the cause of an error by writing
+  pieces, with only the guide and their file tools.
+- [datapuzz-demo](https://github.com/furkankirmaci/datapuzz-demo) is a small project with the hooks and the GitHub action.
+  In its [pull request](https://github.com/furkankirmaci/datapuzz-demo/pull/1) the check failed for the first commit,
+  which changed a file without a piece, and passed when the piece was there.
 
 ## Limits
 
