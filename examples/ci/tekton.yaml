@@ -18,7 +18,7 @@ spec:
       description: A clone with the whole history and the target branch
   steps:
     - name: check
-      image: ghcr.io/furkankirmaci/datapuzz:0.2.13
+      image: ghcr.io/furkankirmaci/datapuzz:0.2.14
       workingDir: $(workspaces.source.path)
       # Not in the script, where a strange name could become a command.
       env:
