@@ -17,7 +17,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: ${{ !matrix.container }}
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: rustup component add clippy rustfmt
@@ -28,7 +28,7 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build --tag datapuzz .
       - run: sh .github/test-image.sh datapuzz
   # What the action does if it is used with the tag of a release. The next job builds it, as for any other revision.
@@ -38,7 +38,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - shell: bash
         run: |
           # Without a source, so that it cannot build one instead.
@@ -50,7 +50,7 @@ jobs:
   action:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./
         with:
           folder: examples/checkout-bug/puzzle
