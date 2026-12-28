@@ -7,9 +7,13 @@
 
 **Make the work of AI agents auditable: who said what, based on which evidence.**
 
-AI agents that work together leave files called *pieces*: short Markdown notes that say what an agent found, what that
+When AI agents work on a project, you often end up with a diff and a confident summary. You cannot tell which claims
+were checked, and which were guessed.
+
+With datapuzz, agents leave files called *pieces*: short Markdown notes that say what an agent found, what that
 rests on and what is still open. The `datapuzz` command checks whether the evidence is real, and can stop agents
-whose work is not on record. Free and open. Experimental, version 0.2.13.
+whose work is not on record. See it in a [pull request](https://github.com/furkankirmaci/datapuzz-demo/pull/1) that
+failed without a piece, and passed with one. Free and open. Experimental, version 0.2.13.
 
 ## What a piece looks like
 
@@ -436,6 +440,21 @@ There is an image that needs no root, with examples for each. See
 - [datapuzz-demo](https://github.com/furkankirmaci/datapuzz-demo) is a small project with the hooks and the GitHub action.
   In its [pull request](https://github.com/furkankirmaci/datapuzz-demo/pull/1) the check failed for the first commit,
   which changed a file without a piece, and passed when the piece was there.
+
+## Try it, and say where it gets in your way
+
+It takes about 15 minutes, on a project where you use an agent:
+
+1. [Install the command](#install-the-command).
+2. Run `datapuzz init` in a git repository. Best take a copy or a test project, because it blocks commits that no piece
+   explains.
+3. Give your agent a small task, and commit the result.
+
+Then [open an issue](https://github.com/furkankirmaci/datapuzz/issues/new) and tell us:
+
+- Where did you get stuck, and when did it annoy you?
+- Did a piece tell you something that you would have missed?
+- Would you keep it on? If not, why?
 
 ## Limits
 
