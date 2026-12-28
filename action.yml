@@ -27,9 +27,7 @@ runs:
   steps:
     - name: Install datapuzz
       shell: bash
-      # Not in the checked project, whose settings for cargo must not count here.
-      working-directory: ${{ github.action_path }}
-      run: cargo install --locked --quiet --path . --root "$RUNNER_TEMP/datapuzz"
+      run: bash "$GITHUB_ACTION_PATH/.github/install-action.sh" "$GITHUB_ACTION_PATH" "$RUNNER_TEMP/datapuzz"
     - name: Check the puzzle
       shell: bash
       env:
@@ -55,4 +53,4 @@ runs:
         fi
         if [ "$TESTS" = true ]; then args+=(--tests); fi
         if [ -n "$SIGNERS" ]; then args+=("--signers=$SIGNERS"); fi
-        "$RUNNER_TEMP/datapuzz/bin/datapuzz" check "${args[@]}" -- "$FOLDER"
+        "$RUNNER_TEMP/datapuzz/datapuzz" check "${args[@]}" -- "$FOLDER"

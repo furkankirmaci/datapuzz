@@ -24,6 +24,22 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker build --tag datapuzz .
       - run: sh .github/test-image.sh datapuzz
+  # What the action does if it is used with the tag of a release. The next job builds it, as for any other revision.
+  download:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          # Without a source, so that it cannot build one instead.
+          action=$RUNNER_TEMP/furkankirmaci/datapuzz/v0.2.12
+          mkdir -p "$action"
+          echo 'version = "0.2.12"' > "$action/Cargo.toml"
+          bash .github/install-action.sh "$action" "$RUNNER_TEMP/bin"
+          test "$("$RUNNER_TEMP/bin/datapuzz" --version)" = "datapuzz 0.2.12"
   action:
     runs-on: ubuntu-latest
     steps:

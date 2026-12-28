@@ -413,6 +413,10 @@ jobs:
 A pull request then fails if a changed file is named in no new piece, or if a piece has mistakes. The report for people
 is on the summary page of the run. Make the check required for the main branch, so that nobody can go around it, and let
 a person approve changes in `.github/`. [action.yml](action.yml) lists the other inputs, such as `tests`.
+
+With the tag of a release, as above, the action downloads the program and compares it with the checksum of the release.
+With a commit or a branch in its place it builds the program from that source, which takes longer.
+
 ### GitLab, Jenkins, Azure, Tekton and OpenShift
 
 There is an image that needs no root, with examples for each. See
