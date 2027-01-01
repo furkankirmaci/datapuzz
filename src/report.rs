@@ -3,11 +3,15 @@
 use std::fmt::Write;
 
 use crate::audit::Audit;
+use crate::files::printable;
 use crate::piece::{Basis, Intent, Piece, Rel};
 
 /// Text of an agent, so that it cannot pass for text of the report or hide in it.
 fn safe(text: &str) -> String {
-    text.replace('<', "&lt;").replace('|', "\\|").split_whitespace().collect::<Vec<_>>().join(" ")
+    // `](` and `]:` would make a link or a picture, which a piece must not show as if it were from this report.
+    let text =
+        printable(text).replace('<', "&lt;").replace('|', "\\|").replace("](", "] (").replace("]:", "] :");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn first_line(p: &Piece) -> String {
@@ -44,8 +48,8 @@ fn evidence(p: &Piece, audit: &Audit) -> String {
     let quotes = count(&|b| matches!(b, Basis::Quote { .. })) - dated;
     let fixed = |c: &String| audit.fixed.iter().any(|(n, f)| *n == p.name && f == c);
     let gone = count(&|b| matches!(b, Basis::BugTest(c) if fixed(c)));
-    let passed = count(&|b| matches!(b, Basis::Test(c) | Basis::BugTest(c) if audit.passed.contains(c)));
-    let tests = count(&|b| matches!(b, Basis::Test(_) | Basis::BugTest(_)));
+    let passed = count(&|b| b.command().is_some_and(|c| audit.passed.contains(c)));
+    let tests = count(&|b| b.command().is_some());
     let parts = [
         (quotes, if wrong { "quoted" } else { "quotes found" }),
         (dated, "quotes from older files"),
@@ -77,12 +81,19 @@ pub fn report(audit: &Audit) -> String {
         (0, n) => writeln!(out, "**No mistakes found, open points: {n}.**"),
         (n, _) => writeln!(out, "**Problems found: {n}.** They are listed at the end."),
     };
+    let requirements = audit.proven();
+    let proven = requirements.iter().filter(|(.., by)| by.is_some()).count();
     let authors: std::collections::BTreeSet<_> = puzzle.pieces.values().map(|p| p.by.as_str()).collect();
     let yes = |on: bool, what: &str| if on { what.to_string() } else { "not checked".into() };
     let _ = write!(
         out,
-        "\n| | |\n|---|---|\n| Pieces | {} by {} |\n| Quotes found in their files | {} |\n\
+        "\n| | |\n|---|---|\n| Requirements | {} |\n| Pieces | {} by {} |\n| Quotes found in their files | {} |\n\
          | Tests | {} passed, {} not run |\n| Signatures | {} |\n| Hidden text and unnamed changes | {} |\n",
+        match requirements.len() {
+            0 => "**none listed, so nothing shows that the work is right**".into(),
+            n if audit.prove => format!("**{proven} of {n} proven**"),
+            n => format!("{n}, proofs not checked"),
+        },
         puzzle.pieces.len(),
         safe(&authors.into_iter().collect::<Vec<_>>().join(", ")),
         puzzle.quotes,
@@ -112,6 +123,24 @@ pub fn report(audit: &Audit) -> String {
         let body = p.body.iter().map(|(k, v)| format!("{k}: {v}"));
         for line in p.text.lines().map(Into::into).chain(body.collect::<Vec<_>>()) {
             let _ = writeln!(out, "> {}", safe(&line));
+        }
+    }
+
+    if !requirements.is_empty() {
+        out += "\n## What the work has to do\n\n| Requirement | | |\n|---|---|---|\n";
+        // What is open comes first, because that is where to look.
+        for open in [true, false] {
+            for (p, m, by) in requirements.iter().filter(|(.., by)| by.is_none() == open) {
+                let state = match by {
+                    Some(by) if by.eq_ignore_ascii_case(&p.by) => {
+                        format!("proven, only by {} itself", safe(by))
+                    }
+                    Some(by) => format!("proven by {}", safe(by)),
+                    None if audit.prove => "**not proven**".into(),
+                    None => "not checked".into(),
+                };
+                let _ = writeln!(out, "| {} | {}.{} | {state} |", safe(&m.what), p.name, m.name);
+            }
         }
     }
 
@@ -169,7 +198,8 @@ pub fn report(audit: &Audit) -> String {
     list(&mut out, "Problems and open points", &faults);
     let notes: Vec<_> = audit.notes.iter().map(|n| safe(n)).collect();
     list(&mut out, "Good to know", &notes);
-    out += "\nA quote shows that a text exists, and a test shows what it tests. Neither shows that a conclusion is right.\n";
+    out += "\nA quote shows that a text exists, and a test shows what it tests. Neither shows that a conclusion is right.\n\
+            A proof covers only the requirements that are listed, and only the cases that its command tries.\n";
     out
 }
 

@@ -8,13 +8,16 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::audit::{Said, git, is_private_key, private_dir, shell};
+use crate::changes::Said;
+use crate::files::{git, has_link, private_dir};
 use crate::hidden::hidden_text;
 use crate::piece::EXTENSION;
 use crate::policy::Policy;
 use crate::puzzle::Puzzle;
 use crate::record;
-use crate::sign;
+use crate::seal::seal_with;
+use crate::shell::shell;
+use crate::sign::{self, is_private_key};
 
 /// Path from the project folder with `/` -> file. An empty folder ends in `/`.
 type Files = BTreeMap<String, File>;
@@ -235,15 +238,6 @@ fn is_trick(path: &str) -> bool {
     })
 }
 
-/// Whether the path, or a folder on the way to it, is a link.
-fn has_link(root: &Path, path: &str) -> bool {
-    let mut full = root.to_path_buf();
-    path.trim_end_matches('/').split('/').any(|part| {
-        full.push(part);
-        fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink())
-    })
-}
-
 /// The paths that git ignores by the rules of the real project, which the agent cannot change.
 fn ignored(root: &Path, paths: &[&String]) -> Result<BTreeSet<String>> {
     let mut child = Command::new("git")
@@ -457,7 +451,7 @@ fn run_in_copy(
             sign::sign(key, &root.join(path))?;
         }
     }
-    record::seal_with(&root.join(&dir), Some(root), &old)?;
+    seal_with(&root.join(&dir), Some(root), &old)?;
     let signatures = own.iter().filter(|_| key.is_some()).map(|p| format!("{p}.sig"));
     let files = changed.iter().map(|p| (*p).clone()).chain(signatures);
     taken.add(root, files.chain([format!("{dir}{}", record::FILE)]))?;

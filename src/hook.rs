@@ -9,7 +9,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::audit::{Audit, git};
+use crate::audit::Audit;
+use crate::files::git;
 use crate::gate::hash_of;
 use crate::piece::EXTENSION;
 use crate::record;
@@ -34,6 +35,8 @@ const TRIES: usize = 3;
 #[derive(Debug, PartialEq)]
 pub enum Answer {
     Fine,
+    /// A session has just begun, so the agent must hear what to do. Whoever hears it only at the end works twice.
+    Begin,
     /// What keeps the agent from finishing.
     Back(Vec<String>),
     /// What the agent leaves unexplained, although it was sent back for it. The person must hear of it.
@@ -111,6 +114,7 @@ pub fn hook(input: &str, audit: &Audit, dir: &Path, root: &Path) -> Result<Answe
     let id = record::hash(&format!("{}\n{}", input.session_id, input.agent_id));
     let file = folder.join(format!("{id}.json"));
     let old = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Start>(&t).ok());
+    let new = old.is_none();
     let save = |start: &Start| -> Result<()> {
         fs::create_dir_all(&folder)?;
         fs::write(&file, serde_json::to_string(start)?)
@@ -124,7 +128,8 @@ pub fn hook(input: &str, audit: &Audit, dir: &Path, root: &Path) -> Result<Answe
         };
         clean(&folder);
         save(&Start { seen: true, before, ..Start::default() })?;
-        return Ok(Answer::Fine);
+        let begins = new && input.hook_event_name == "UserPromptSubmit";
+        return Ok(if begins { Answer::Begin } else { Answer::Fine });
     }
     // Once is enough for a sub-agent. It may be one that cannot write, and the main agent answers for it.
     if input.hook_event_name == "SubagentStop" && input.stop_hook_active {
@@ -178,7 +183,7 @@ mod tests {
             let lines = match answer {
                 Answer::Back(lines) => lines.as_slice(),
                 Answer::Fine => &[],
-                Answer::GaveUp(_) => panic!("{answer:?}"),
+                Answer::GaveUp(_) | Answer::Begin => panic!("{answer:?}"),
             };
             assert_eq!(lines.len(), parts.len(), "{lines:?}");
             assert!(lines.iter().zip(parts).all(|(l, p)| l.contains(p)), "{lines:?}");
@@ -190,7 +195,7 @@ mod tests {
         write("puzzle/bad.puzz.md", "psst");
         names(&stop(), &["bad", "a.txt", "gone.txt"]);
         // A person did all this, and the agent only answers.
-        start();
+        assert_eq!(send("UserPromptSubmit", "", false), Answer::Fine);
         names(&stop(), &[]);
         // Its own change counts, also in a file that the person had changed.
         start();
@@ -227,6 +232,12 @@ mod tests {
         // That does not settle it.
         start();
         names(&stop(), &["c.txt", "d.txt", "e.txt"]);
+        // A new session is told once what to do.
+        let begin = || {
+            let input = r#"{"hook_event_name": "UserPromptSubmit", "session_id": "new"}"#;
+            hook(input, &Audit::default(), &dir, &root).unwrap()
+        };
+        assert_eq!((begin(), begin()), (Answer::Begin, Answer::Fine));
         // Nothing of this gets into git.
         assert!(!git(&root, &["status", "--porcelain", "-z"]).unwrap().concat().contains("hook"));
         fs::remove_dir_all(&root).unwrap();

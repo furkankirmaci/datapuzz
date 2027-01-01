@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -153,6 +153,9 @@ pub fn sign(key: &PrivateKey, piece: &Path) -> Result<PathBuf> {
     let name = file.strip_suffix(EXTENSION).with_context(|| format!("{file} is not a piece"))?;
     let text = fs::read_to_string(piece).with_context(|| format!("cannot read {}", piece.display()))?;
     let path = signature_path(piece);
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        bail!("{} is a link, and would write to another file", path.display());
+    }
     fs::write(&path, to_hex(&key.sign(name, &text)?) + "\n")?;
     Ok(path)
 }
@@ -203,7 +206,7 @@ impl Signers {
     /// Checks the signature file of every piece in `dir`.
     pub fn check<'a>(&self, dir: &Path, pieces: impl Iterator<Item = &'a Piece>) -> Vec<(String, String)> {
         pieces
-            .filter(|p| !crate::enforce::is_setup(p))
+            .filter(|p| !crate::piece::is_setup(p))
             .filter_map(|p| {
                 let path = dir.join(format!("{}{EXTENSION}", p.name));
                 let text = fs::read_to_string(&path).unwrap_or_default();
@@ -212,6 +215,12 @@ impl Signers {
             })
             .collect()
     }
+}
+
+pub(crate) fn is_private_key(path: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = fs::File::open(path).and_then(|f| f.take(KEY_LABEL.len() as u64).read_to_end(&mut start));
+    read.is_ok() && start == KEY_LABEL.as_bytes()
 }
 
 #[cfg(test)]

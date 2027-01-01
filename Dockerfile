@@ -15,7 +15,7 @@ RUN set -eu; \
 
 FROM $BASE
 # The project belongs to the user of the pipeline, and git would refuse to read it.
-RUN apk add --no-cache git && git config --system --add safe.directory '*'
+RUN apk upgrade --no-cache && apk add --no-cache git && git config --system --add safe.directory '*'
 COPY --from=build /datapuzz /usr/local/bin/datapuzz
 COPY --chmod=755 examples/ci/datapuzz-ci.sh /usr/local/bin/datapuzz-ci
 ENV HOME=/tmp GIT_OPTIONAL_LOCKS=0

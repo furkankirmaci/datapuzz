@@ -37,6 +37,8 @@ quoted line really is in `src/cart.py`.
 
 ## What you get
 
+- **Proof instead of promises.** An agent lists what its change has to do, and gives each line a command that proves it.
+  `datapuzz check --prove` runs them. It rejects a proof that also passes without the code, and what nobody proved stays open.
 - **Evidence that is checked.** A quote must be in the file it names. A claim can also name a test, which you can have run.
 - **Nothing on the side.** Changed files that no piece names, and text that Markdown hides, are reported.
 - **A record that lasts.** Objections stay visible. A chain of hashes shows if a piece was changed or removed.
@@ -294,6 +296,7 @@ The file name is the name of the piece: `puzzle/empty-cart.puzz.md` is `empty-ca
 | `source FILE: "exact words"` | Looks for the words in the file |
 | ``test: `COMMAND` `` | Runs it, if you allow it. It must succeed only if the claim holds |
 | ``bug-test: `COMMAND` `` | The same for a bug: it succeeds while the bug is there, and may fail once it is fixed |
+| ``proof NAME: `COMMAND` `` | Proves the line `NAME` under `## Must`. See [Prove that the work is right](docs/REFERENCE.md#prove-that-the-work-is-right) |
 | `assumption: TEXT` | Lists it in the report as not verified |
 | Anything else | Counts as reasoning |
 
@@ -307,6 +310,7 @@ The file name is the name of the piece: `puzzle/empty-cart.puzz.md` is `empty-ca
 | find hidden text and changes that nobody explained | `datapuzz check --strict` |
 | do the same for all commits of a branch | `datapuzz check --strict --since "$(git merge-base origin/main HEAD)"` |
 | wait up to 5 minutes until nothing is missing | `datapuzz check --wait 300` |
+| run the proofs of all requirements | `datapuzz check --strict --prove` |
 | require a passed test for every claim | `datapuzz check --tested --tests` |
 | fail if anything is still missing, or a test was not run | `datapuzz check --strict --complete` |
 | use the pieces in a program | `datapuzz export` |
@@ -416,6 +420,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
+          persist-credentials: false
       - uses: furkankirmaci/datapuzz@v0.2.15
         with:
           folder: puzzle
@@ -468,6 +473,9 @@ Then [open an issue](https://github.com/furkankirmaci/datapuzz/issues/new) and t
 
 - A quote proves that the text exists, and a passing test proves only what it tests. Neither proves that a
   conclusion is right.
+- `--prove` shows that the code does what the lines under `## Must` say, in the cases that the proofs try. It cannot show
+  that the list is whole, or that code without a line is right. Write the lines of an important task yourself: agents
+  cannot change those of somebody else.
 - Without signatures, the author is whatever `by` says. A signature proves which key was used. If agents can read each
   other's keys or change the signers file, it proves nothing.
 - `datapuzz run` closes the project folder as a hidden channel, not the rest of the computer. An agent that may write
@@ -481,6 +489,8 @@ Then [open an issue](https://github.com/furkankirmaci/datapuzz/issues/new) and t
 - `--strict` only reports. It does not look at files that git ignores, or at commit messages.
 - Nothing here notices a message hidden in ordinary words, in the address of a link, in a picture or in the kind and
   number of spaces.
+- If a piece tells a lie about a change in plain words, no check knows. With `--strict`, a note names changed code that no
+  proof or test backs, and evidence that is as new as the piece. Read those changes yourself.
 - An agent can quote a file that it wrote itself, or cut a quote so that it means something else. Readers must look.
 - The file format has its own version, 0.1, and may change.
 
