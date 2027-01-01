@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -97,13 +97,10 @@ fn name_of(place: &Path) -> String {
     place.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// Runs a test, and says what went wrong, if anything.
-pub(crate) fn run(command: &str, root: &Path, policy: &Policy) -> Option<String> {
+/// Runs a command. Gives its status, or none if it took too long, and all that it said.
+pub(crate) fn output(command: &str, root: &Path, policy: &Policy) -> Result<(Option<ExitStatus>, String)> {
     // Into a file, because a program that the test leaves behind would keep a pipe open.
-    let path = match private_dir("output") {
-        Ok(dir) => dir,
-        Err(e) => return Some(e.to_string()),
-    };
+    let path = private_dir("output")?;
     let image = policy.container.as_ref().filter(|_| policy.unread);
     let start = || -> Result<_> {
         let file = path.join("output");
@@ -122,16 +119,20 @@ pub(crate) fn run(command: &str, root: &Path, policy: &Policy) -> Option<String>
         if let (None, Some(starter)) = (status, starter) {
             let _ = Command::new(starter).args(["kill", &name_of(&path)]).output();
         }
-        Ok((status, fs::read(file)?))
+        Ok((status, String::from_utf8_lossy(&fs::read(file)?).into_owned()))
     };
     let result = start();
     let _ = fs::remove_dir_all(&path);
-    match result {
+    result
+}
+
+/// Runs a test, and says what went wrong, if anything.
+pub(crate) fn run(command: &str, root: &Path, policy: &Policy) -> Option<String> {
+    match output(command, root, policy) {
         Err(e) => Some(e.to_string()),
         Ok((None, _)) => Some(format!("stopped after {} seconds", policy.timeout.unwrap_or_default())),
         Ok((Some(status), _)) if status.success() => None,
         Ok((Some(status), text)) => {
-            let text = String::from_utf8_lossy(&text);
             let last = text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no output");
             Some(format!("{} ({status})", last.trim()))
         }

@@ -13,6 +13,7 @@ use crate::policy::{self, Policy};
 use crate::prove::{empty_proofs, excuse, passing_in};
 use crate::puzzle::Puzzle;
 use crate::record;
+use crate::scan::scan;
 use crate::shell::{self, run};
 use crate::sign::Signers;
 
@@ -195,6 +196,12 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         out.excused = found.excused;
         out.untried = found.untried;
         out.notes.extend(change.lost(base, revision));
+        let (mistakes, notes) = scan(&out.puzzle, &fresh, base, revision, &policy.for_proofs(None));
+        out.excused += notes.len();
+        out.puzzle.problems.extend(mistakes);
+        out.notes.extend(notes);
+        let more = strict_rules(&out.puzzle, &fresh, &good, &policy);
+        out.puzzle.problems.extend(more);
         let quotes = |name: &String, file: &String| {
             let it = |b: &Basis| matches!(b, Basis::Quote { tool: false, file: f, .. } if f == file);
             out.puzzle.pieces[name].basis.iter().any(it)
@@ -303,6 +310,51 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         );
     }
     Ok(out)
+}
+
+/// What new pieces lack if the rules ask for proofs by two authors, or for examples.
+fn strict_rules(
+    puzzle: &Puzzle,
+    fresh: &BTreeSet<String>,
+    good: &BTreeSet<(String, String)>,
+    policy: &Policy,
+) -> Notes {
+    let mut out = Notes::new();
+    let new = || puzzle.live().filter(|p| fresh.contains(&p.name));
+    // The files that need it, with who proved something about them, and a piece that quotes them.
+    let mut files: BTreeMap<&String, (BTreeSet<String>, &String)> = BTreeMap::new();
+    for p in new() {
+        let proves = p.basis.iter().any(|b| {
+            matches!(b, Basis::Proof { .. })
+                && b.command().is_some_and(|c| good.contains(&(p.name.clone(), c.clone())))
+        });
+        for b in &p.basis {
+            let Basis::Quote { tool: false, file, .. } = b else { continue };
+            if policy.independent.iter().any(|i| policy::matches(i, file)) {
+                let (by, _) = files.entry(file).or_insert_with(|| (BTreeSet::new(), &p.name));
+                by.extend(proves.then(|| p.by.to_lowercase()));
+            }
+        }
+    }
+    for (file, (by, name)) in files.into_iter().filter(|(_, (by, _))| by.len() < 2) {
+        let who = by.into_iter().next().map_or("nobody".into(), |by| format!("only {by}"));
+        out.push((
+            name.clone(),
+            format!(
+                "{file} needs proofs by two authors, and {who} has one. Let another agent write its own piece with \
+                 proofs, from the lines under Must and without a look at the code"
+            ),
+        ));
+    }
+    for p in new().filter(|_| policy.examples) {
+        for m in p.must.iter().filter(|m| m.what.matches('`').count() < 2) {
+            out.push((
+                p.name.clone(),
+                format!("'{}' in Must needs an example, such as: `f([])` is `0`", m.name),
+            ));
+        }
+    }
+    out
 }
 
 /// Claims that no passing test backs. A finding or objection needs a test of its own. A decision or
@@ -435,6 +487,43 @@ mod tests {
         rules.before = Some("no-such".into());
         assert!(audit(&dir, Some(&root), &rules).is_err());
         assert_eq!(audit(&dir, Some(&root), &Rules::default()).unwrap().skipped.len(), 4);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rules_can_ask_for_more() {
+        let root = crate::files::private_dir("more").unwrap();
+        let dir = root.join("p");
+        fs::create_dir_all(&dir).unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+        fs::write(root.join("a.py"), "a = 3\n").unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let piece = |by: &str, must: &str, more: &str| {
+            let text = format!(
+                "---\nby: {by}\nintent: finding\nconfidence: high\n---\nI changed a.py.\n## Must\n- own: {must}\n## Basis\n\
+                 - source a.py: \"a = 3\"\n- proof own: `{python} -B -c \"import a; assert a.a == 3\"`\n{more}\n"
+            );
+            fs::write(dir.join(format!("{by}.puzz.md")), text).unwrap();
+        };
+        let look = |rules: &str| {
+            fs::write(root.join(policy::FILE), rules).unwrap();
+            let a = audit(&dir, Some(&root), &Rules { prove: true, ..Rules::default() }).unwrap();
+            a.puzzle.problems.into_iter().map(|(_, p)| p).collect::<Vec<_>>()
+        };
+        piece("ann", "a is right", "");
+        assert!(look("{}").is_empty());
+        let found = look(r#"{"independent": ["*.py"]}"#);
+        assert!(found.len() == 1 && found[0].contains("only ann has one"), "{found:?}");
+        let found = look(r#"{"examples": true}"#);
+        assert!(found.len() == 1 && found[0].contains("'own' in Must needs an example"), "{found:?}");
+        let found = look(r#"{"scan": ["echo a.py:1:1: bad", "echo a.py:9:1: old"]}"#);
+        assert!(found.len() == 1 && found[0].starts_with("a.py:1: bad"), "{found:?}");
+        let found = look(r#"{"scan": ["exit 3"]}"#);
+        assert!(found.len() == 1 && found[0].contains("did not work"), "{found:?}");
+        piece("ann", "`a` is `3`", "- unproven a.py:1: wanted");
+        piece("bob", "`a` is `3`", "");
+        let all = r#"{"independent": ["*.py"], "examples": true, "scan": ["echo a.py:1:1: bad"]}"#;
+        assert!(look(all).is_empty(), "{:?}", look(all));
         fs::remove_dir_all(&root).unwrap();
     }
 

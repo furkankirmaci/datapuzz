@@ -300,6 +300,7 @@ The file name is the name of the piece: `puzzle/empty-cart.puzz.md` is `empty-ca
 | ``test: `COMMAND` `` | Runs it, if you allow it. It must succeed only if the claim holds |
 | ``bug-test: `COMMAND` `` | The same for a bug: it succeeds while the bug is there, and may fail once it is fixed |
 | ``proof NAME: `COMMAND` `` | Proves the line `NAME` under `## Must`. See [Prove that a change is right](#prove-that-a-change-is-right) |
+| `tried FILE:LINE: "INPUT"` | Names an input that `--prove` asked for. It has to be in a proof or a test |
 | `unproven FILE:LINE: REASON` | Accepts that no proof looks at this line, and shows you the reason. Without `:LINE` it is about the file |
 | `assumption: TEXT` | Lists it in the report as not verified |
 | Anything else | Counts as reasoning |
@@ -387,7 +388,10 @@ mistake  fix: shop.yaml is unproven: no piece with a proof quotes it. Correct th
 
 - **Where no proof is possible,** the agent writes the reason under `## Basis`. The last line counts these, as in
   `1 excused without proof`. Any reason is accepted, so read them.
-- **Every changed file needs a proof,** except tests, lock files and plain text.
+- **Every changed file needs a proof,** except tests, lock files and plain text. A page with a changed script needs one too, and so
+  does a file that only has the name of a test.
+- **For code where a mistake is expensive,** [turn on more](docs/REFERENCE.md#more-checks-with---prove): run ruff or eslint, ask for hard
+  inputs such as a name with a quote for an SQL query, or for proofs by a second author. Each costs the agents more work.
 - **Keep proofs short.** One that takes longer than 10 seconds, without the time to build, cannot be looked at closely, and
   after 5 minutes it is stopped. Set another limit with `timeout` in the [rules](docs/REFERENCE.md#rules).
 - **Without `--container`** the proofs run with your rights.

@@ -67,6 +67,14 @@ pub struct Policy {
     pub timeout: Option<u64>,
     /// The file with the public keys.
     pub signers: Option<String>,
+    /// Commands such as `ruff check`, which `--prove` runs. What they say about a changed line is a mistake.
+    pub scan: Vec<String>,
+    /// Files that need proofs by two authors.
+    pub independent: Vec<String>,
+    /// Whether `--prove` asks for inputs that often show a mistake.
+    pub questions: bool,
+    /// Whether every line under `Must` needs an example.
+    pub examples: bool,
     /// The image of a container in which `--prove` runs the proofs: without network, and without a way to change a file.
     pub container: Option<String>,
     /// Whether a command gets no variables that look like secrets. For commands that nobody read.

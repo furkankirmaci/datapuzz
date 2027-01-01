@@ -44,6 +44,11 @@ fn end_of(file: &str) -> String {
     file.rsplit('.').next().unwrap_or_default().to_ascii_lowercase()
 }
 
+/// Whether this is JavaScript or TypeScript.
+pub(crate) fn is_script(file: &str) -> bool {
+    ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"].contains(&end_of(file).as_str())
+}
+
 /// What starts a comment that goes on to the end of the line. Empty if that is not known.
 pub fn comment(file: &str) -> &'static str {
     match end_of(file).as_str() {
@@ -193,6 +198,63 @@ fn first_word(start: &str) -> String {
     format!("{}{}", &start[..end], if colon { ":" } else { "" })
 }
 
+/// What a line returns instead, if nobody may see that it is gone: without a last `return False`, Python returns `None`.
+fn returned(file: &str, code: &str) -> Option<(usize, usize, String)> {
+    let at = code.len() - code.trim_start().len();
+    let from = at + code[at..].strip_prefix("return ").map(|_| 7)?;
+    let value = code[from..].trim_end_matches(['\0', ' ', ';']);
+    let plain = end_of(file) == "py" || ["js", "jsx", "mjs", "cjs"].contains(&end_of(file).as_str());
+    let new = match value {
+        "True" => "False",
+        "False" => "True",
+        "true" => "false",
+        "false" => "true",
+        "None" | "null" | "undefined" if plain => "1",
+        _ => return None,
+    };
+    Some((from, from + value.len(), new.into()))
+}
+
+/// A division that rounds the other way. Nobody sees that if all numbers of the proofs divide evenly.
+fn rounds(file: &str, code: &str) -> Vec<(usize, usize, String)> {
+    if is_script(file) {
+        let other = [("Math.floor(", "Math.ceil("), ("Math.ceil(", "Math.floor(")];
+        let change = |(from, to): (&str, &str)| {
+            let at = code.find(from).filter(|at| code[*at..].contains(" / "))?;
+            Some((at, at + from.len(), to.to_string()))
+        };
+        return other.into_iter().filter_map(change).collect();
+    }
+    if end_of(file) != "py" {
+        return Vec::new();
+    }
+    let name = |c: char| c.is_alphanumeric() || "_.".contains(c);
+    let mut out = Vec::new();
+    for (at, from) in code.match_indices(" // ") {
+        let (left, right) = (&code[..at], &code[at + from.len()..]);
+        let left = left.rfind(|c| !name(c)).map_or(0, |i| i + 1);
+        let end = right.find(|c| !name(c)).unwrap_or(right.len());
+        let named = right.starts_with(|c: char| c.is_alphabetic() || c == '_');
+        // A middle such as `(a + b) // 2` can be either one.
+        if left < at && named && !right[end..].starts_with('(') {
+            let new = format!("-(-{} // {})", &code[left..at], &right[..end]);
+            out.push((left, at + from.len() + end, new));
+        }
+    }
+    out
+}
+
+/// The number in a table, as in `"day": 86400,`. Not in settings, where it is the whole line.
+fn entry(file: &str, code: &str) -> Option<(usize, usize, String)> {
+    let at = code.find(": ")? + 2;
+    let number = code[at..].trim_end_matches(['\0', ' ', ',']);
+    let n: u32 = number.parse().ok()?;
+    let key = code[..at - 2].trim();
+    let plain = !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\0');
+    let settings = ["yaml", "yml", "json", "toml"].contains(&end_of(file).as_str());
+    (plain && !settings && n > 1).then(|| (at, at + number.len(), (u64::from(n) * 2 + 1).to_string()))
+}
+
 /// The number in `LIMIT = 10`, and one that is far from it.
 fn constant(code: &str) -> Option<(usize, usize, String)> {
     let at = code.find(" = ")? + 3;
@@ -221,7 +283,7 @@ fn decorates(start: &str, python: bool) -> Option<bool> {
 }
 
 /// The line with every character of a string in it, and of a comment at its end, as `\0`. The length stays.
-fn bare(line: &str, python: bool) -> String {
+pub(crate) fn bare(line: &str, python: bool) -> String {
     let mut out = String::new();
     let mut rest = line;
     while let Some(c) = rest.chars().next() {
@@ -309,8 +371,9 @@ pub fn mutants(file: &str, text: &str, lines: &BTreeSet<usize>, most: usize) -> 
         let mut sure: Vec<(usize, usize, String)> = opposite(&code, line, python).into_iter().collect();
         sure.extend(swallowed(file, &code, before, next));
         sure.extend(choice(&code, python));
-        sure.extend(constant(&code));
-        let mut found = Vec::new();
+        sure.extend(constant(&code).or_else(|| entry(file, &code)));
+        // Often right code does the same with these, so they are only notes.
+        let mut found = rounds(file, &code);
         for (from, to) in SWAPS {
             found.extend(code.match_indices(from).map(|(at, _)| (at, at + from.len(), to.to_string())));
         }
@@ -333,12 +396,13 @@ pub fn mutants(file: &str, text: &str, lines: &BTreeSet<usize>, most: usize) -> 
         };
         if whole && ends && !named.contains(&first) && start.starts_with(char::is_alphabetic) {
             let gone = if python { "pass" } else { "" };
-            let change = (indent, line.len(), gone.into());
+            let change = returned(file, &code).unwrap_or((indent, line.len(), gone.into()));
             // An assertion never fails in code that is right, and nobody sees that a name was given up.
             let quiet = python && ["assert", "del"].contains(&first) || only_tells(start);
             // Nobody has to prove what only tells a person something.
             if quiet { found.push(change) } else { sure.insert(0, change) }
         }
+        found.retain(|c| !sure.contains(c));
         let strong = sure.len();
         for (k, (from, to, new)) in sure.into_iter().chain(found).enumerate() {
             let new = format!("{}{new}{}", &line[..from], &line[to..]);
@@ -422,6 +486,22 @@ mod tests {
             says("a.py", "a = 2 if b else 3", 1).contains(&("becomes `a = 2 if False else 3`".into(), true))
         );
         assert!(says("a.py", "LIMIT = 10", 1).contains(&("becomes `LIMIT = 21`".into(), true)));
+        // A last `return False`, and a table.
+        let strong = |file: &str, text: &str, line: usize| -> Vec<String> {
+            says(file, text, line).into_iter().filter(|(_, strong)| *strong).map(|(s, _)| s).collect()
+        };
+        assert_eq!(strong("a.py", "  return a < b", 1), ["is gone"]);
+        assert_eq!(strong("a.py", "if a > most:\n  most = a", 1), ["does the opposite"]);
+        assert_eq!(strong("a.py", "  return False", 1), ["becomes `return True`"]);
+        assert_eq!(strong("a.js", "  return null;", 1), ["becomes `return 1;`"]);
+        assert_eq!(strong("a.rs", "  return false;", 1), ["becomes `return true;`"]);
+        assert_eq!(strong("a.py", "  \"d\": 86400,", 1), ["becomes `\"d\": 172801,`"]);
+        assert!(strong("a.yaml", "  port: 80", 1).is_empty());
+        assert!(says("a.py", "a = b // c", 1).contains(&("becomes `a = -(-b // c)`".into(), false)));
+        assert!(
+            says("a.js", "a = Math.floor(b / 2)", 1)
+                .contains(&("becomes `a = Math.ceil(b / 2)`".into(), false))
+        );
         // What nobody can see, or only starts something, is at most a note.
         for line in ["assert a", "del a", "if __name__ == \"__main__\":", "errors : list[int]"] {
             assert!(!says("a.py", line, 1).iter().any(|(_, strong)| *strong), "{line}");

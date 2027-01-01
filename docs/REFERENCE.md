@@ -256,11 +256,60 @@ All of this is optional. Put `datapuzz.json` into the top folder of the project,
 | `tests` | Tests that `check --tests` runs. Without `--tests` none of them runs, because the project may be from a stranger |
 | `signers` | The file with the public keys. Every piece then needs a signature |
 | `env` | The only environment variables that agents and tests get, besides basic ones such as `PATH`. Without it they get all, with every secret in them |
+| `scan` | Commands that look for mistakes, such as ruff or eslint. See [below](#more-checks-with---prove) |
+| `independent` | Files that need proofs by two authors. See [below](#more-checks-with---prove) |
+| `examples` | `true` if every line under `## Must` needs an example. See [below](#more-checks-with---prove) |
+| `questions` | `true` if `--prove` asks for [inputs that often show a mistake](#inputs-that-often-show-a-mistake) |
 | `timeout` | Seconds after which an agent or a test is stopped. Without it, only proofs that `--prove` runs have a limit, of 300 seconds |
 
 `*` stands for anything within one folder, `**` also for folders, and `dir/` for all in it. With `--strict`, the rules and
 the signers file are taken from the older revision, so nobody can loosen them for their own change. New rules count once
 they are committed or, in a pull request, merged.
+
+### More checks with --prove
+
+```json
+{
+  "scan": ["ruff check --output-format concise --select S,B,BLE src"],
+  "independent": ["src/payment/"],
+  "examples": true,
+  "questions": true
+}
+```
+
+- **`scan`** runs other tools with `check --prove`, and what they say about a changed line is a mistake. They must be installed, and
+  say `FILE:LINE: TEXT`, or a file and then lines such as `3:5 error TEXT`, as ruff and eslint do. If a tool does not
+  work, that is a mistake too. A reason settles it: `- unproven FILE:LINE: REASON`. These commands run outside of the
+  container, without secrets.
+- **`independent`** is for code where a mistake is expensive. Two different authors must each have a proof about the file, because who wrote the
+  code seldom tests what they did not think of. Let the second agent write its proofs from the lines under `## Must`,
+  without a look at the code. datapuzz cannot see whether it looked. This costs the work of a second agent.
+- **`examples`** wants an example in backticks for every line of new pieces under `## Must`, such as
+  ``- empty: an empty cart costs 0, `average([])` is `0` ``.
+- **`questions`** asks for hard inputs, as described next.
+
+All of them are off unless you set them, because they give agents more to do.
+
+#### Inputs that often show a mistake
+
+A proof can look at every line and still never try the one input that goes wrong. With `"questions": true` in the
+[rules](#rules), `--prove` also asks for an input for new Python and JavaScript code, once for each kind in a file. That
+is more work for the agent:
+
+| Code | What a proof has to try |
+|---|---|
+| An SQL query | A value with a quote in it, such as `x' or '1'='1` |
+| A path from a name | A name with `..` in it |
+| `startswith` with a variable | A value that only starts the same |
+| `except`, `catch`, `async` or `await` | A call that fails, also with an error that the code does not expect |
+| `.sort()` in JavaScript | Numbers of different length, such as 9 and 10 |
+| `def f(a=[])` | Two calls one after the other |
+| A function that computes with a loop, or calls itself | Many inputs, compared with a second, simpler way to the answer |
+
+Add the input to a proof, and name it in Basis as it stands there: `- tried src/users.py:12: "x' or '1'='1"`. datapuzz looks
+whether the text is in the proof or in a test and fits the question, but not whether the proof does the right thing with it. If a
+test already loops over many inputs, nothing has to be written. Where the question makes no sense, write
+`- unproven src/users.py:12: REASON`.
 
 ### Agents in check --strict
 
