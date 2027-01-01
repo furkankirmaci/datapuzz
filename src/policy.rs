@@ -67,6 +67,18 @@ pub struct Policy {
     pub timeout: Option<u64>,
     /// The file with the public keys.
     pub signers: Option<String>,
+    /// The image of a container in which `--prove` runs the proofs: without network, and without a way to change a file.
+    pub container: Option<String>,
+    /// Whether a command gets no variables that look like secrets. For commands that nobody read.
+    #[serde(skip)]
+    pub unread: bool,
+}
+
+fn is_secret(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    let words =
+        ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "_KEY", "APIKEY", "_PAT", "DATABASE_URL"];
+    words.iter().any(|w| name.contains(w) && !name.contains("_PATH")) || name == "SSH_AUTH_SOCK"
 }
 
 fn glob(pattern: &[char], path: &[char]) -> bool {
@@ -143,6 +155,13 @@ impl Policy {
                 }
             }
         }
+        if self.env.is_none() && self.unread {
+            for (name, _) in std::env::vars_os() {
+                if is_secret(&name.to_string_lossy()) {
+                    command.env_remove(&name);
+                }
+            }
+        }
         #[cfg(unix)]
         if self.timeout.is_some() {
             std::os::unix::process::CommandExt::process_group(command, 0);
@@ -179,6 +198,16 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_are_known_by_their_names() {
+        for name in ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "db_password", "GH_PAT"] {
+            assert!(is_secret(name), "{name}");
+        }
+        for name in ["PATH", "PYTHONPATH", "JAVA_HOME", "CARGO_HOME", "MY_PATH", "KEYBOARD"] {
+            assert!(!is_secret(name), "{name}");
+        }
+    }
 
     #[test]
     fn patterns() {

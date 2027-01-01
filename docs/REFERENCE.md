@@ -40,7 +40,8 @@ All commands and options of `datapuzz`. The [README](../README.md) explains what
   A sub-agent is sent back once, since some cannot write. After that the main agent answers for its changes.
 - **Any agent that commits** is stopped by the git hook `pre-commit`. That applies to people too, who can commit with
   `--no-verify`.
-- `AGENTS.md` and `CLAUDE.md` tell agents the rule.
+- `AGENTS.md` tells agents the rule. Claude Code gets it from the hook at the start of a session, so `CLAUDE.md` only
+  points to it.
 
 List generated files, such as `__pycache__/` or `target/`, in `.gitignore`. Otherwise they count as changes that no piece
 names, and block the commit.
@@ -105,10 +106,12 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
   Agents write these commands, so only those you repeat word for word are run. Read them first, and the scripts they
   start. The others are listed as not run.
 - **`--tests`** runs the tests that [your rules](#rules) allow.
+- **`--prove`** runs every proof. See [below](#prove-that-the-work-is-right).
 - **`--tested`** requires that a test which passed backs every claim. A decision or result can also rest on claims that
   all have one.
 - **`--before REVISION`** does not count tests that also pass in that revision, so a test that always passes proves
-  nothing. Use it when the claims are about a change.
+  nothing. Use it when the claims are about a change. With `--strict`, this is done without being asked for new pieces that
+  say that they changed code, in the revision of `--since`.
 - **`--complete`** fails also if something is missing, such as a result or the end of an objection, or if a test was not
   run. Use it where the work must be finished, such as before a merge. Every test that a current piece names must then be
   allowed, with `--run` or by the rules with `--tests`. With `--strict`, those are the rules from before the change, so
@@ -124,6 +127,8 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
   are not checked then. It needs
   git. With `--since REVISION` it also covers what was committed after that revision. For a branch,
   that is `$(git merge-base origin/main HEAD)`: with `origin/main` alone, what others did there would count too.
+  Notes name what no program can decide, for readers to look at: changed code that no proof or test shows to be right, and
+  text files that a piece quotes as evidence although they are as new as the piece itself.
 
 A ``bug-test: `COMMAND` `` shows a bug, so it succeeds while the bug is there. If it no longer does, `check` runs it in
 the revision of `--before`, or else of `--since`, or else in the last commit. If it succeeds there, it is listed as
@@ -133,6 +138,57 @@ a `test:` in its place, which fails once the bug is fixed. Their author replaces
 
 `datapuzz report` takes the same options and prints one page for people: the result, how it was reached, who objected,
 and what nobody verified.
+
+### Prove that the work is right
+
+A piece can say what the work has to do, one line each, and prove it:
+
+```markdown
+## Must
+- empty: an empty cart costs 0
+- input: a price below 0 raises ValueError
+
+## Basis
+- source src/cart.py: "if not items: return 0"
+- proof empty: `python -c "from src.cart import average_price as a; assert a([]) == 0"`
+```
+
+A line without a proof is open, here `input`. `check` lists it as missing, and with `--complete` it fails. Put the lines
+into the task if you want to set them yourself. Agents then write ``proof goal.empty: `COMMAND` ``, and cannot change the
+task of somebody else.
+
+`datapuzz check --prove` runs all proofs, and prints how many lines are proven. A proof is a mistake
+
+- if it fails,
+- if it also passes when the files are empty that its piece quotes, because then it says nothing about that code. Files
+  that the command itself names, such as the test, stay as they are. datapuzz looks at this in a copy of the files that git
+  knows or does not ignore. If a proof cannot run there, a note says so,
+- if its piece quotes no such file,
+- or if all proofs of its piece also pass when the code is broken. datapuzz breaks the changed lines in up to 16 small ways in
+  copies, such as `<` instead of `<=`, for at most a minute.
+
+If only some of these breaks go unnoticed, notes name them, as in ``src/cart.py:3: no proof notices if `return 0` becomes
+`return 1` ``. Such a case is missing in the proofs, or makes no difference. Notes are not mistakes.
+
+With `--complete`, work without any line under `## Must` fails too. The report lists first what is not proven, and says
+if only the author of a line proved it.
+
+**Agents write these commands, and `--prove` runs all of them without asking.** They get no environment variables with names
+like `TOKEN`, `SECRET` or `API_KEY`. But they run with your rights, and can read and change your files. To prevent that, use a
+container with Docker or Podman:
+
+```
+datapuzz check puzzle --prove --container python:3.13-slim
+```
+
+The proofs then have no network, see only the project without `.git`, and cannot change it. They can still read all files in the project
+folder, also those that git ignores, and print what they read. The image needs the programs that the proofs use. Projects set it
+once with `container` in their [rules](#rules). Commands that you allow with `--run` or `--tests` run outside, as before. In a check of
+somebody else's change use `--strict --since`, as the GitHub action does. Then the rules from before the change count, and the
+change cannot take the container away.
+
+A proof covers only the lines that are listed, and only the cases that it tries. Add `--before REVISION` to hear also which
+pieces have only proofs that passed before the change. With `--tested` that is a mistake.
 
 ### Replace old keys
 

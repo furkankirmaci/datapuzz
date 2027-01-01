@@ -8,8 +8,12 @@ use std::path::{Component, Path};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use crate::piece::{Basis, EXTENSION, Intent, Need, Piece, Rel};
+use crate::files::inside;
+use crate::piece::{Basis, EXTENSION, Intent, Must, Need, Piece, Rel};
 use crate::record::{Record, hash};
+
+/// A requirement: the piece that has it, and the proofs for it as (piece, command).
+pub type Requirement<'a> = (&'a Piece, &'a Must, Vec<(&'a Piece, &'a String)>);
 
 #[derive(Debug, Default)]
 pub struct Puzzle {
@@ -34,6 +38,11 @@ pub enum Gap<'a> {
         piece: &'a Piece,
         need: &'a Need,
         shape: Option<&'a Piece>,
+    },
+    /// Nobody gave a command that proves this.
+    Unproven {
+        piece: &'a Piece,
+        must: &'a Must,
     },
     Conflict {
         piece: &'a Piece,
@@ -66,6 +75,9 @@ impl fmt::Display for Gap<'_> {
                     write!(f, " with a {}", shape.name)?;
                 }
                 write!(f, ": {}", need.ask)
+            }
+            Gap::Unproven { piece, must } => {
+                write!(f, "nothing proves {}.{}: {}", piece.name, must.name, must.what)
             }
             Gap::Conflict { piece, target } => write!(
                 f,
@@ -123,7 +135,7 @@ impl Puzzle {
     /// already have fixed what it found.
     pub fn load_since(dir: &Path, root: Option<&Path>, revision: &str) -> Result<Self> {
         Self::load_with(dir, root, Record::load(dir)?, &|root, file| {
-            crate::audit::old_file(root, revision, file).ok().flatten()
+            crate::files::old_file(root, revision, file).ok().flatten()
         })
     }
 
@@ -134,11 +146,16 @@ impl Puzzle {
         record: Record,
         old: &dyn Fn(&Path, &str) -> Option<String>,
     ) -> Result<Self> {
-        let mut files = BTreeMap::new();
+        let (mut files, mut links) = (BTreeMap::new(), Vec::new());
         for entry in fs::read_dir(dir).with_context(|| format!("cannot open folder {}", dir.display()))? {
             let path = entry?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if let Some(name) = name.strip_suffix(EXTENSION) {
+                // A link could show a file from anywhere on this computer.
+                if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                    links.push((name.to_string(), "is a link and not a file".to_string()));
+                    continue;
+                }
                 let text =
                     fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
                 files.insert(name.to_string(), text);
@@ -147,15 +164,18 @@ impl Puzzle {
         let beside = dir.join("..");
         let roots = root.map_or_else(|| vec![Path::new("."), &beside], |r| vec![r]);
         // Files inside the root only, so a piece cannot probe the rest of the disk.
-        let inside = |file: &str| {
-            Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-        };
         let now = |file: &str| {
-            let bytes = roots.iter().filter(|_| inside(file)).find_map(|r| fs::read(r.join(file)).ok())?;
+            let bytes = roots.iter().find_map(|r| fs::read(inside(r, file)?).ok())?;
             Some(String::from_utf8_lossy(&bytes).into_owned())
         };
-        let old = |file: &str| roots.iter().filter(|_| inside(file)).find_map(|r| old(r, file));
-        Ok(Self::build(files, record, now, old))
+        // It may be gone by now, so only its path can be looked at. Git itself does not follow links.
+        let plain = |file: &str| {
+            Path::new(file).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        };
+        let old = |file: &str| roots.iter().filter(|_| plain(file)).find_map(|r| old(r, file));
+        let mut out = Self::build(files, record, now, old);
+        out.problems.extend(links);
+        Ok(out)
     }
 
     pub fn from_files(files: BTreeMap<String, String>, read: impl Fn(&str) -> Option<String>) -> Self {
@@ -257,7 +277,45 @@ impl Puzzle {
                 _ => {}
             }
         }
+        for b in &piece.basis {
+            if let Basis::Proof { of, .. } = b
+                && self.required(piece, of).is_none()
+                && !of.split_once('.').is_some_and(|(to, _)| self.broken(to))
+            {
+                out.push(format!("proves '{of}', which no '## Must' section asks for"));
+            }
+        }
         out
+    }
+
+    /// What a proof in `piece` is for: `name` in the piece itself, or `other.name`.
+    fn required<'a>(&'a self, piece: &'a Piece, of: &str) -> Option<(&'a Piece, &'a Must)> {
+        let (target, name) = match of.split_once('.') {
+            Some((to, name)) => (self.pieces.get(to)?, name),
+            None => (piece, of),
+        };
+        // The newest version counts. If that no longer asks for it, the old one still says what was meant.
+        let newest = self.pieces.get(self.newest(&target.name)).unwrap_or(target);
+        [newest, target].into_iter().find_map(|p| Some((p, p.must.iter().find(|m| m.name == name)?)))
+    }
+
+    /// Every requirement that stands, with the proofs for it as (piece, command).
+    pub fn requirements(&self) -> Vec<Requirement<'_>> {
+        let mut proofs = Vec::new();
+        for p in self.live() {
+            for b in &p.basis {
+                if let Basis::Proof { of, command } = b
+                    && let Some((target, must)) = self.required(p, of)
+                {
+                    proofs.push((target.name.as_str(), must.name.as_str(), p, command));
+                }
+            }
+        }
+        let of = |piece: &Piece, must: &Must| {
+            let fits = proofs.iter().filter(|(t, m, ..)| *t == piece.name && *m == must.name);
+            fits.map(|(_, _, p, c)| (*p, *c)).collect()
+        };
+        self.live().flat_map(|p| p.must.iter().map(move |m| (p, m))).map(|(p, m)| (p, m, of(p, m))).collect()
     }
 
     /// Whether a new piece has a quote that is no longer in the file, but was before the change.
@@ -418,6 +476,8 @@ impl Puzzle {
                 }
             }
         }
+        let open = self.requirements().into_iter().filter(|(_, _, proofs)| proofs.is_empty());
+        out.extend(open.map(|(piece, must, _)| Gap::Unproven { piece, must }));
         for piece in self.live() {
             for name in piece.targets(Rel::Contradicts) {
                 let Some(target) = self.pieces.get(name).filter(|t| self.replacement(&t.name).is_none())
@@ -497,6 +557,7 @@ impl Puzzle {
                     }
                     Basis::Test(command) => json!({"kind": "test", "command": command}),
                     Basis::BugTest(command) => json!({"kind": "bug_test", "command": command}),
+                    Basis::Proof { of, command } => json!({"kind": "proof", "of": of, "command": command}),
                     Basis::Inference(text) => json!({"kind": "inference", "text": text}),
                     Basis::Assumption(text) => json!({"kind": "assumption", "text": text}),
                 })
@@ -509,6 +570,10 @@ impl Puzzle {
                 "text": p.text, "body": p.typed_body(shape).map_err(|e| e.join("; "))?,
                 "basis": basis, "links": links, "needs": needs,
             });
+            if !p.must.is_empty() {
+                let must = p.must.iter().map(|m| json!({"name": m.name, "what": m.what}));
+                v["must"] = must.collect();
+            }
             if !p.extra.is_empty() {
                 v["extra"] = json!(p.extra);
             }

@@ -63,8 +63,23 @@ pub enum Basis {
     Test(String),
     /// A command that succeeds while a bug is there, and so no longer does once it is fixed.
     BugTest(String),
+    /// A command that succeeds only if the code meets a requirement. `of` is its name, or `piece.name`.
+    Proof {
+        of: String,
+        command: String,
+    },
     Inference(String),
     Assumption(String),
+}
+
+impl Basis {
+    /// The command that shows it, if there is one.
+    pub fn command(&self) -> Option<&String> {
+        match self {
+            Basis::Test(command) | Basis::BugTest(command) | Basis::Proof { command, .. } => Some(command),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Basis {
@@ -73,6 +88,7 @@ impl fmt::Display for Basis {
             Basis::Quote { file, quote, .. } => write!(f, "{file}: \"{quote}\""),
             Basis::Test(command) => write!(f, "test: `{command}`"),
             Basis::BugTest(command) => write!(f, "bug-test: `{command}`"),
+            Basis::Proof { of, command } => write!(f, "proof {of}: `{command}`"),
             Basis::Inference(text) => f.write_str(text),
             Basis::Assumption(text) => write!(f, "assumption: {text}"),
         }
@@ -86,6 +102,13 @@ pub struct Need {
     /// The shape that fits or, if there is no such shape, who is asked.
     pub from: Option<String>,
     pub ask: String,
+}
+
+/// Something that the work has to do. It is open until a command proves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Must {
+    pub name: String,
+    pub what: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +147,7 @@ pub struct Piece {
     pub body: Vec<(String, String)>,
     pub basis: Vec<Basis>,
     pub needs: Vec<Need>,
+    pub must: Vec<Must>,
     /// Only when the intent is `shape`.
     pub fields: Vec<Field>,
 }
@@ -134,7 +158,7 @@ fn word<T: DeserializeOwned>(s: &str) -> Option<T> {
 }
 
 /// Sections with a meaning of their own.
-const RESERVED: [&str; 3] = ["Basis", "Needs", "Fields"];
+const RESERVED: [&str; 4] = ["Basis", "Needs", "Must", "Fields"];
 
 fn is_name(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -202,6 +226,20 @@ fn parse_basis(item: &str) -> Result<Basis, String> {
     if word == "source" {
         return Err(format!("basis '{item}' must look like: source FILE: \"exact quote\""));
     }
+    if let Some((of, text)) = item.strip_prefix("proof ").and_then(|t| t.split_once(':')) {
+        let (of, text) = (of.trim(), text.trim());
+        let known = of.split_once('.').map_or(is_name(of), |(piece, name)| is_name(piece) && is_name(name));
+        match unquote(text).filter(|_| known && text.starts_with('`')) {
+            Some(command) => return Ok(Basis::Proof { of: of.into(), command: command.into() }),
+            // Otherwise it is a sentence that starts with this word.
+            None if known || text.starts_with('`') => {
+                return Err(format!(
+                    "'{item}' must look like: proof NAME: `COMMAND`, on one line, with one name from '## Must'"
+                ));
+            }
+            None => {}
+        }
+    }
     for kind in ["test", "bug-test"] {
         let text = item.strip_prefix(kind).and_then(|t| t.strip_prefix(':')).map(str::trim);
         // It would be taken for a sentence, and nobody would notice that the test never runs.
@@ -252,6 +290,13 @@ fn parse_need(item: &str) -> Result<Need, String> {
             Ok(Need { name, from: Some(who.trim().into()), ask: ask.trim().into() })
         }
         _ => Err(format!("need '{item}' must look like: name: what you need, or name (who): what you need")),
+    }
+}
+
+fn parse_must(item: &str) -> Result<Must, String> {
+    match named(item).filter(|(_, inside, what)| inside.is_none() && !what.is_empty()) {
+        Some((name, _, what)) => Ok(Must { name: name.into(), what: what.into() }),
+        None => Err(format!("'{item}' in '## Must' must look like: short-name: what the work has to do")),
     }
 }
 
@@ -412,7 +457,7 @@ impl Piece {
         }
         let mut sections = sections.into_iter().map(|(t, s)| (t, s.trim().to_string()));
         let text = sections.next().map(|(_, s)| s).unwrap_or_default();
-        let (mut body, mut basis, mut needs, mut fields) = (vec![], vec![], vec![], vec![]);
+        let (mut body, mut basis, mut needs, mut must, mut fields) = (vec![], vec![], vec![], vec![], vec![]);
         for (title, text) in sections {
             let mut read = |add: &mut dyn FnMut(&str) -> Result<(), String>| {
                 let list = loose_items(&text);
@@ -425,6 +470,7 @@ impl Piece {
             match title.as_str() {
                 "Basis" => read(&mut |i| parse_basis(i).map(|b| basis.push(b))),
                 "Needs" => read(&mut |i| parse_need(i).map(|n| needs.push(n))),
+                "Must" => read(&mut |i| parse_must(i).map(|m| must.push(m))),
                 "Fields" => read(&mut |i| parse_field(i).map(|f| fields.push(f))),
                 _ => body.push((title, text)),
             }
@@ -449,6 +495,7 @@ impl Piece {
             body,
             basis,
             needs,
+            must,
             fields,
         };
         bad.extend(piece.rules());
@@ -508,7 +555,7 @@ impl Piece {
                 need(self.links_with(Rel::Agrees), "a review needs 'agrees'. To disagree, write an objection")
             }
             Intent::Decision | Intent::Result => {
-                let shown = |b: &Basis| matches!(b, Basis::Quote { .. } | Basis::Test(_) | Basis::BugTest(_));
+                let shown = |b: &Basis| matches!(b, Basis::Quote { .. }) || b.command().is_some();
                 need(
                     self.basis.iter().any(shown) || self.links_with(Rel::BasedOn),
                     "a decision or result needs 'based_on', or a quote or test in Basis",
@@ -523,6 +570,12 @@ impl Piece {
         need(self.links.iter().all(|l| l.to != self.name), "a piece cannot link to itself");
         for (i, n) in self.needs.iter().enumerate() {
             need(self.needs[..i].iter().all(|m| m.name != n.name), "two needs have the same name");
+        }
+        for (i, m) in self.must.iter().enumerate() {
+            need(
+                self.must[..i].iter().all(|o| o.name != m.name),
+                "two lines in '## Must' have the same name",
+            );
         }
         for (i, f) in self.fields.iter().enumerate() {
             need(self.fields[..i].iter().all(|g| g.name != f.name), "two fields have the same name");
@@ -584,6 +637,22 @@ impl Piece {
             "additionalProperties": false,
         })
     }
+}
+
+pub(crate) const SETUP: &str = "Record all work in this folder. `datapuzz init` set this up in ";
+
+/// Whether a piece is the one that `init` writes, with nothing added. It needs no signature.
+pub(crate) fn is_setup(piece: &Piece) -> bool {
+    let list = piece.text.strip_prefix(SETUP).and_then(|t| t.strip_suffix('.'));
+    let known = ["`.claude/settings.json`", "`AGENTS.md`", "`CLAUDE.md`"];
+    let bare = piece.basis.is_empty()
+        && piece.needs.is_empty()
+        && piece.body.is_empty()
+        && piece.links.is_empty()
+        && piece.extra.is_empty()
+        && piece.shape.is_none()
+        && piece.confidence.is_none();
+    piece.name == "setup" && bare && list.is_some_and(|l| l.split(", ").all(|n| known.contains(&n)))
 }
 
 #[cfg(test)]
@@ -689,5 +758,12 @@ mod tests {
         assert_eq!(read("- bug-test: `a b`").unwrap().basis, [Basis::BugTest("a b".into())]);
         assert!(read("- bug-test: `a\nb`").unwrap_err()[0].contains("as in bug-test"));
         assert_eq!(read("- test: ran it by hand").unwrap().basis.len(), 1);
+        let proof = |of: &str| Basis::Proof { of: of.into(), command: "a b".into() };
+        assert_eq!(read("- proof empty: `a b`").unwrap().basis, [proof("empty")]);
+        assert_eq!(read("- proof goal.empty: `a b`").unwrap().basis, [proof("goal.empty")]);
+        for bad in ["- proof empty: a b", "- proof empty: `a\nb`", "- proof one two: `a b`"] {
+            assert!(read(bad).unwrap_err()[0].contains("proof NAME"), "{bad}");
+        }
+        assert_eq!(read("- proof of this is in the log: see there").unwrap().basis.len(), 1);
     }
 }

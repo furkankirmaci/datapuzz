@@ -23,11 +23,11 @@ of a need. Without it, the target must have exactly one need.
 
 The rest is Markdown. A line `## WORD`, where `WORD` has only the characters allowed in names, starts a section,
 except in a code block. `\## WORD` is the text `## WORD`. The text before the first section is the message of the
-piece. `Basis`, `Needs` and `Fields` have a meaning of their own. Every other section is a field of the body. Any
-longer heading is ordinary text, and after one of the three it ends that section and continues the message. A
+piece. `Basis`, `Needs`, `Must` and `Fields` have a meaning of their own. Every other section is a field of the body. Any
+longer heading is ordinary text, and after one of the four it ends that section and continues the message. A
 section that appears again continues the first one. With a `shape`, a field must not appear twice.
 
-In Basis and Needs each line is an item, with or without `- `, and an indented line continues the item above.
+In Basis, Needs and Must each line is an item, with or without `- `, and an indented line continues the item above.
 
 - **Basis:** `source FILE: "QUOTE"` is a quote. So are `tool FILE: "QUOTE"` and `FILE: "QUOTE"` if `FILE` has no
   spaces and contains `.` or `/`. A remark in parentheses can follow `FILE`. `tool` marks saved tool output. Backticks can stand in place of the quotation
@@ -35,11 +35,13 @@ In Basis and Needs each line is an item, with or without `- `, and an indented l
   one space. `\"` in a quote also stands for `"`. One item can hold several quotes, as in `"A" and "B"`, with only `and`, `or`, `,`,
   `;` or `...` between them. `FILE` is a relative path inside the project, without `..`. ``test: `COMMAND` `` is a command that
   succeeds, with exit code 0, if the claim holds. It is on one line. ``bug-test: `COMMAND` `` is a
-  command that succeeds while a bug is there. `assumption: TEXT` is not verified. Any
+  command that succeeds while a bug is there. ``proof NAME: `COMMAND` `` or ``proof PIECE.NAME: `COMMAND` `` is a command
+  that succeeds only if the work meets a requirement from Must, in the same piece or in `PIECE`. `assumption: TEXT` is not verified. Any
   other item is reasoning, but one that starts with `source ` must be a quote.
 - **Needs:** `NAME: TEXT` or `NAME (FROM): TEXT`. `FROM` is the shape that the answer must have or, if no shape
   has that name, who is asked. Names are unique in the piece. `TEXT: TEXT` asks whoever the
   first text says. An item that starts with `none` is ignored.
+- **Must:** `NAME: TEXT` is a requirement, something that the work has to do. Names are unique in the piece.
 - **Fields:** `NAME (TYPE): TEXT`. `TYPE` is `text`, `number`, `integer`, `boolean` or `choice: A | B`, then
   optionally ` list` (not for `choice`), then optionally `, optional`. Names are lower case and unique. A list
   value is written as `- ` items, and so are the fields themselves.
@@ -55,6 +57,8 @@ In Basis and Needs each line is an item, with or without `- `, and an indented l
 ## Rules between pieces
 
 - Links name existing pieces and never form a loop.
+- A proof names a requirement of its piece or of another one. If that piece was replaced, the newest version counts.
+- A requirement of a current piece without a proof in a current piece is open.
 - Only the author of a piece can replace it. What others write leaves it live. And nobody agrees with their own piece.
 - A piece with a `shape` has every required field of it, with values of the right type, and no other fields.
 - A piece that answers a need with a shape has that shape.
@@ -83,6 +87,9 @@ quoted paths start from, and the shell is `sh`, or `cmd` on Windows. A test that
 
 A `bug-test` may also fail if it succeeds in the revision before the change, which is the last commit if no other is
 given, or if the piece was in that revision already. Otherwise it is a mistake too.
+
+A proof is a test. It proves nothing if it also succeeds when the files are empty that its piece quotes as `source`, other
+than those that the command names. So that piece quotes at least one file. A program looks at that in a copy of the project.
 
 ## Signatures
 

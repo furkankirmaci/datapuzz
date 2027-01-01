@@ -9,14 +9,23 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use datapuzz::audit::{self, Audit, Rules};
 use datapuzz::enforce;
+use datapuzz::files::printable;
 use datapuzz::gate::{self, Outcome};
 use datapuzz::hook::{self, Answer};
 use datapuzz::piece::Piece;
 use datapuzz::piece::Rel;
 use datapuzz::puzzle::Puzzle;
 use datapuzz::sign::{self, Signers};
-use datapuzz::{record, report};
+use datapuzz::{record, report, seal};
 use serde_json::{Value, json};
+
+/// Like the usual one, but what agents write cannot control the terminal.
+macro_rules! println {
+    ($($text:tt)*) => { std::println!("{}", printable(&format!($($text)*))) };
+}
+macro_rules! eprintln {
+    ($($text:tt)*) => { std::eprintln!("{}", printable(&format!($($text)*))) };
+}
 
 /// Objects that AI agents share as Markdown files, and that fit together like a puzzle.
 #[derive(Parser)]
@@ -37,6 +46,14 @@ struct RuleArgs {
     /// Run the tests that datapuzz.json allows. Only for projects that you trust
     #[arg(long)]
     tests: bool,
+    /// Run every proof of a requirement, and see whether it needs the code it is about. Runs commands that agents
+    /// wrote. Only for projects that you trust
+    #[arg(long)]
+    prove: bool,
+    /// Run the proofs in a container of this image, without network, where they cannot change a file. Needs Docker or
+    /// Podman. Takes the place of `container` in datapuzz.json
+    #[arg(long, value_name = "IMAGE", requires = "prove")]
+    container: Option<String>,
     /// Require that a test which passed backs every claim
     #[arg(long)]
     tested: bool,
@@ -64,9 +81,9 @@ impl RuleArgs {
             }
         };
         let since = self.strict.then_some(self.since);
-        let Self { run, tests, tested, before, .. } = self;
+        let Self { run, tests, prove, container, tested, before, .. } = self;
         let agent = agent(self.root.as_deref().unwrap_or(Path::new(".")));
-        let rules = Rules { run, tests, tested, before, signers, since, agent };
+        let rules = Rules { run, tests, prove, container, tested, before, signers, since, agent };
         audit::audit(dir, self.root.as_deref(), &rules)
     }
 }
@@ -141,6 +158,9 @@ enum Command {
         dir: PathBuf,
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Print the guide of the folder first
+        #[arg(long)]
+        guide: bool,
     },
     /// Run an agent in a private copy of the project, and take over only what it says in pieces
     Run {
@@ -216,7 +236,14 @@ fn not_finished(found: impl Iterator<Item = String>, dir: &Path) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn main() -> Result<ExitCode> {
+fn main() -> ExitCode {
+    start().unwrap_or_else(|e| {
+        eprintln!("Error: {e:?}");
+        ExitCode::FAILURE
+    })
+}
+
+fn start() -> Result<ExitCode> {
     match Cli::parse().command {
         Command::Init { dir, optional } => {
             let guide = dir.join("README.md");
@@ -250,7 +277,15 @@ fn main() -> Result<ExitCode> {
                 let mut file = file.with_context(|| format!("cannot open {}", path.display()))?;
                 file.write_all(report::report(&audit).as_bytes())?;
             }
-            let Audit { puzzle, unseen, skipped, weak, fixed, notes, .. } = audit;
+            let requirements: Vec<Value> = audit
+                .proven()
+                .into_iter()
+                .map(|(p, m, by)| json!({"piece": p.name, "name": m.name, "what": m.what, "proven_by": by}))
+                .collect();
+            let proven = requirements.iter().filter(|r| !r["proven_by"].is_null()).count();
+            // To prove nothing is not enough to call the work complete.
+            let aimless = audit.prove && requirements.is_empty();
+            let Audit { puzzle, unseen, skipped, weak, fixed, notes, prove, .. } = audit;
             if hook {
                 if puzzle.problems.is_empty() && unseen.is_empty() {
                     return Ok(ExitCode::SUCCESS);
@@ -264,7 +299,7 @@ fn main() -> Result<ExitCode> {
             }
             let gaps = puzzle.gaps(review);
             let wrong = !puzzle.problems.is_empty() || !unseen.is_empty();
-            let open = complete && !(gaps.is_empty() && skipped.is_empty());
+            let open = complete && (aimless || !(gaps.is_empty() && skipped.is_empty()));
             let failed = wrong || open;
             if json {
                 let pairs = |list: &[(String, String)], key: &str| -> Vec<Value> {
@@ -275,6 +310,7 @@ fn main() -> Result<ExitCode> {
                     "complete": !wrong && gaps.is_empty(),
                     "mistakes": pairs(&puzzle.problems, "problem"),
                     "missing": gaps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    "requirements": requirements,
                     "unseen": unseen,
                     "not_run": pairs(&skipped, "command"),
                     "weak": pairs(&weak, "command"),
@@ -297,7 +333,9 @@ fn main() -> Result<ExitCode> {
                 println!("unseen   {what}");
             }
             for (name, command) in &skipped {
-                println!("not run  {name}: `{command}`. Read it, then allow it with --run");
+                println!(
+                    "not run  {name}: `{command}`. Read it, then allow it with --run, or all proofs with --prove"
+                );
             }
             for (name, command) in &weak {
                 println!("weak     {name}: `{command}` also passes without the change");
@@ -312,6 +350,13 @@ fn main() -> Result<ExitCode> {
                 println!("note     {note}");
             }
             println!("{} quotes found in their files", puzzle.quotes);
+            if aimless {
+                println!("nothing to prove: no piece says in '## Must' what the work has to do");
+            } else if !requirements.is_empty() {
+                let hint = if proven == 0 { ". Run the proofs with --prove" } else { "" };
+                let hint = if prove { "" } else { hint };
+                println!("{proven} of {} requirements proven{hint}", requirements.len());
+            }
             if open {
                 println!("not complete: {} missing, {} not run", gaps.len(), skipped.len());
             }
@@ -328,6 +373,11 @@ fn main() -> Result<ExitCode> {
             let rules = Rules { since: Some("HEAD".into()), agent: agent(&root), ..Rules::default() };
             match hook::hook(&input, &audit::audit(&dir, Some(&root), &rules)?, &dir, &root)? {
                 Answer::Fine => {}
+                Answer::Begin => {
+                    // Claude Code gives this to the agent.
+                    let inside = dir.strip_prefix(&root).unwrap_or(&dir);
+                    println!("{}", enforce::rule(&inside.to_string_lossy().replace('\\', "/")));
+                }
                 Answer::Back(found) => return Ok(not_finished(found.into_iter(), &dir)),
                 Answer::GaveUp(found) => {
                     let text = format!(
@@ -356,12 +406,21 @@ fn main() -> Result<ExitCode> {
         }
         Command::Report { dir, rules } => print!("{}", report::report(&rules.audit(&dir)?)),
         Command::Seal { dir, root } => {
-            for name in record::seal(&dir, root.as_deref())? {
+            for name in seal::seal(&dir, root.as_deref())? {
                 println!("recorded {name}");
             }
             println!("head {}", record::Record::load(&dir)?.head);
         }
-        Command::Read { dir, root } => {
+        Command::Read { dir, root, guide } => {
+            if guide {
+                let guide = dir.join("README.md");
+                let text = fs::read_to_string(&guide);
+                println!(
+                    "{}\n",
+                    text.with_context(|| format!("cannot read {}", guide.display()))?.trim_end()
+                );
+                println!("# The pieces in {}\n", dir.display());
+            }
             let puzzle = Puzzle::load(&dir, root.as_deref())?;
             for (name, problem) in &puzzle.problems {
                 println!("mistake  {name}: {problem}");
@@ -387,6 +446,9 @@ fn main() -> Result<ExitCode> {
                 }
                 for f in &p.fields {
                     println!("field {}: {}", f.name, f.about);
+                }
+                for m in &p.must {
+                    println!("must {}: {}", m.name, m.what);
                 }
                 for b in &p.basis {
                     println!("- {b}");
