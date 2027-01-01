@@ -91,7 +91,7 @@ pub fn report(audit: &Audit) -> String {
          | Tests | {} passed, {} not run |\n| Signatures | {} |\n| Hidden text and unnamed changes | {} |\n",
         match requirements.len() {
             0 => "**none listed, so nothing shows that the work is right**".into(),
-            n if audit.prove => format!("**{proven} of {n} proven**"),
+            n if audit.prove => format!("**{proven} of {n} proven{}**", audit.weak_spots()),
             n => format!("{n}, proofs not checked"),
         },
         puzzle.pieces.len(),

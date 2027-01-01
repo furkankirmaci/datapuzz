@@ -106,7 +106,16 @@ pub fn matches(pattern: &str, path: &str) -> bool {
     glob(&pattern, &path.chars().collect::<Vec<_>>())
 }
 
+/// Seconds after which a proof is stopped if the rules say nothing. Nobody read it, so it may never end.
+const PROOF_TIMEOUT: u64 = 300;
+
 impl Policy {
+    /// The rules for commands that nobody read: no secrets, maybe a container, and always a time limit.
+    pub(crate) fn for_proofs(&self, container: Option<String>) -> Policy {
+        let timeout = self.timeout.or(Some(PROOF_TIMEOUT));
+        Policy { unread: true, container, timeout, ..self.clone() }
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
         serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .with_context(|| format!("mistake in {FILE}"))
@@ -207,6 +216,14 @@ mod tests {
         for name in ["PATH", "PYTHONPATH", "JAVA_HOME", "CARGO_HOME", "MY_PATH", "KEYBOARD"] {
             assert!(!is_secret(name), "{name}");
         }
+    }
+
+    #[test]
+    fn proofs_always_have_a_time_limit() {
+        let limit = |text: &str| Policy::parse(text).unwrap().for_proofs(None).timeout;
+        assert_eq!(limit("{}"), Some(PROOF_TIMEOUT));
+        assert_eq!(limit(r#"{"timeout": 900}"#), Some(900));
+        assert_eq!(limit(r#"{"timeout": 1}"#), Some(1));
     }
 
     #[test]

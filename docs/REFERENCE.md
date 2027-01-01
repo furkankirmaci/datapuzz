@@ -169,6 +169,10 @@ task of somebody else.
 
 If only some of these breaks go unnoticed, notes name them, as in ``src/cart.py:3: no proof notices if `return 0` becomes
 `return 1` ``. Such a case is missing in the proofs, or makes no difference. Notes are not mistakes.
+The last lines count them, as in `2 of 2 requirements proven, 4 possible weak spots`, and `--json` has the number as `unnoticed`.
+
+A proof that takes longer than 5 minutes is stopped and counts as failed. Set another limit with `timeout` in the
+[rules](#rules).
 
 With `--complete`, work without any line under `## Must` fails too. The report lists first what is not proven, and says
 if only the author of a line proved it.
@@ -231,7 +235,7 @@ All of this is optional. Put `datapuzz.json` into the top folder of the project,
 | `tests` | Tests that `check --tests` runs. Without `--tests` none of them runs, because the project may be from a stranger |
 | `signers` | The file with the public keys. Every piece then needs a signature |
 | `env` | The only environment variables that agents and tests get, besides basic ones such as `PATH`. Without it they get all, with every secret in them |
-| `timeout` | Seconds after which an agent or a test is stopped |
+| `timeout` | Seconds after which an agent or a test is stopped. Without it, only proofs that `--prove` runs have a limit, of 300 seconds |
 
 `*` stands for anything within one folder, `**` also for folders, and `dir/` for all in it. With `--strict`, the rules and
 the signers file are taken from the older revision, so nobody can loosen them for their own change. New rules count once
