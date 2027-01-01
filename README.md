@@ -12,7 +12,7 @@ were checked, and which were guessed.
 
 With datapuzz, agents leave files called *pieces*: short Markdown notes that say what an agent found, what that
 rests on and what is still open. The `datapuzz` command checks whether the evidence is real, and can stop agents
-whose work is not on record. See it in a [pull request](https://github.com/furkankirmaci/datapuzz-demo/pull/1) that
+whose work is not on record. Pieces can be signed with post-quantum signatures. See it in a [pull request](https://github.com/furkankirmaci/datapuzz-demo/pull/1) that
 failed without a piece, and passed with one. Free and open. Experimental, version 0.2.15.
 
 ## What a piece looks like
@@ -42,7 +42,9 @@ quoted line really is in `src/cart.py`.
 - **Evidence that is checked.** A quote must be in the file it names. A claim can also name a test, which you can have run.
 - **Nothing on the side.** Changed files that no piece names, and text that Markdown hides, are reported.
 - **A record that lasts.** Objections stay visible. A chain of hashes shows if a piece was changed or removed.
-- **Proof of the author.** Pieces can be signed, in a way that also holds against quantum computers.
+- **Post-quantum signatures.** A signature shows whose key was used. Each one joins ML-DSA-65 (FIPS 204), made to hold
+  against quantum computers, with Ed25519. See [Sign pieces](#sign-pieces).
+- **Isolated proofs, if you want.** In a container, the commands of agents have no network and cannot change your project.
 - **A report for people.** One page with the result, how it was reached, who objected and what nobody verified.
 
 It works with any agent that can read and write files. The checks never call an AI model.
@@ -351,6 +353,29 @@ You can run many agents at the same time. What another `datapuzz run` took over 
 two of them never write to the project at once. If two agents change the same file at the same time, the second one is
 rejected.
 
+### Prove that a change is right
+
+List what the changed code has to do under `## Must`, and give each line a proof under `## Basis`:
+
+```markdown
+## Must
+- empty: an empty cart costs 0
+- average: other carts cost the average of their prices
+
+## Basis
+- source src/cart.py: "if not items: return 0"
+- proof empty: `python -c "from src.cart import average_price as a; assert a([]) == 0"`
+- proof average: `python -c "from src.cart import average_price as a; assert a([2, 4]) == 3"`
+```
+
+```
+datapuzz check --strict --prove --container python:3.13-slim
+```
+
+A proof counts only if it fails without the code. datapuzz also breaks the changed lines in small ways, and notes what no
+proof notices. Without `--container` the proofs run with your rights.
+[More about proofs](docs/REFERENCE.md#prove-that-the-work-is-right)
+
 ### Sign pieces
 
 `by` is only a name that somebody typed. A signature shows whose key was used:
@@ -361,8 +386,17 @@ datapuzz run helper "python my_agent.py" --key ../helper.key
 datapuzz check --signers signers.txt
 ```
 
-Each signature is two in one, ML-DSA-65 and Ed25519, and both must be right. Keys from before that still work, but
-`check` tells you to [replace them](docs/REFERENCE.md#replace-old-keys).
+**Signatures are post-quantum.** A large quantum computer could break Ed25519 and so forge old signatures. So each signature
+is two in one, and both halves must be right:
+
+| Half | Why |
+|---|---|
+| ML-DSA-65 (FIPS 204) | Made to hold against quantum computers |
+| Ed25519 | In use for much longer, in case somebody finds a weakness in the newer one |
+
+`datapuzz key` makes such keys without any option. Keys from before version 0.2.15 have only Ed25519. They still work, but
+`check` tells you to [replace them](docs/REFERENCE.md#replace-old-keys). The implementation of ML-DSA that datapuzz uses,
+the crate [ml-dsa](https://crates.io/crates/ml-dsa), has not been audited independently.
 
 Every piece then needs a signature, also yours: `datapuzz sign ../lead.key puzzle/goal.puzz.md`. Keep the keys outside
 the project.
