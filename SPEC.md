@@ -86,13 +86,18 @@ given, or if the piece was in that revision already. Otherwise it is a mistake t
 
 ## Signatures
 
-The signature of `NAME.puzz.md` is in `NAME.puzz.md.sig`: an Ed25519 signature (RFC 8032) as 128 hexadecimal
-digits. The signed bytes are `datapuzz-signature-v1`, a line end, `NAME`, a line end, and the text of the piece in
+The signature of `NAME.puzz.md` is in `NAME.puzz.md.sig`, in hexadecimal digits: 64 bytes of Ed25519 (RFC 8032), then
+3309 bytes of ML-DSA-65 (FIPS 204, pure, with an empty context). Both sign the same bytes, and both must be right. The
+signed bytes are `datapuzz-signature-v2`, a line end, `NAME`, a line end, and the text of the piece in
 UTF-8. Every line end is a single `\n`.
 
-A signers file has one `PUBLIC_KEY AUTHOR` per line, with the key as 64 hexadecimal digits. `AUTHOR` is the
+A signers file has one `PUBLIC_KEY AUTHOR` per line, with the key in hexadecimal digits: 32 bytes of
+Ed25519, then 1952 bytes of ML-DSA-65. `AUTHOR` is the
 value of `by`, and an author can have several keys. Lines that start with `#` are ignored. If signatures are asked
 for, every piece must have one from a key of its author.
+
+Older keys have only the 32 bytes of Ed25519. Their signatures have only the 64 bytes, and the signed bytes start with
+`datapuzz-signature-v1`. A key takes only signatures of its own kind.
 
 ## Record
 

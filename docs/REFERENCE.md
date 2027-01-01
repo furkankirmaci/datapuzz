@@ -116,7 +116,8 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
 - **`--json`** prints the outcome for programs. **`--report FILE`** also adds the report for people to a file.
 - **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader ../reader.key` makes a private key
   and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign ../reader.key
-  puzzle/fix.puzz.md`. The signatures are standard Ed25519.
+  puzzle/fix.puzz.md`. Each signature has two halves, and both must be right: ML-DSA-65
+  (FIPS 204), which also holds against quantum computers, and Ed25519. See how to [replace old keys](#replace-old-keys).
 - **`--strict`** reports invisible characters, HTML, link titles, YAML comments and other text that a page does not show,
   a puzzle folder that is a link, other files in it, and new or changed files and empty folders in the project that no new piece names. A `task` does not
   count, because it only asks for a change. Before the first commit of a repository there is nothing to compare, so files
@@ -132,6 +133,23 @@ a `test:` in its place, which fails once the bug is fixed. Their author replaces
 
 `datapuzz report` takes the same options and prints one page for people: the result, how it was reached, who objected,
 and what nobody verified.
+
+### Replace old keys
+
+Keys that datapuzz made before it had ML-DSA have only Ed25519, which a large quantum computer could break. They still
+work, and `check` names their authors in a note. To replace one:
+
+1. Make a new key with `datapuzz key code_reader ../reader-new.key`, and add the line to the signers file. Leave the old
+   line there. The new one counts once it is committed or, in a pull request, merged.
+2. Sign the pieces of this author again, also those in the record: `datapuzz sign ../reader-new.key puzzle/fix.puzz.md`.
+   Only the `.sig` files change. Do not sign the pieces of others, or their signatures are lost.
+3. Remove the old line from the signers file, and delete the old key. From then on nobody can use it.
+
+Everybody who checks the project, also CI, first needs a version of datapuzz that knows the new keys. Older ones say that
+the line in the signers file is wrong. A public key is a line of about 4,000 characters, and a signature has about 7 KB.
+
+The implementation of ML-DSA, the crate [ml-dsa](https://crates.io/crates/ml-dsa), has not been audited independently.
+That is one reason for the second half: if one of the two is broken, the other still holds.
 
 ## Rules
 
