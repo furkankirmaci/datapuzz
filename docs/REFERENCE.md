@@ -164,12 +164,16 @@ task of somebody else.
   that the command itself names, such as the test, stay as they are. datapuzz looks at this in a copy of the files that git
   knows or does not ignore. If a proof cannot run there, a note says so,
 - if its piece quotes no such file,
-- or if all proofs of its piece also pass when the code is broken. datapuzz breaks the changed lines in up to 16 small ways in
-  copies, such as `<` instead of `<=`, for at most a minute.
+- if no proof notices that a changed line is gone, or that its condition is the opposite, in a file that a new piece quotes,
+- or if all proofs of its piece also pass when the code is broken. datapuzz breaks the changed lines in up to 32 small ways in
+  copies, such as `<` instead of `<=`, for at most half a minute.
 
-If only some of these breaks go unnoticed, notes name them, as in ``src/cart.py:3: no proof notices if `return 0` becomes
+If a line, such as a log message, cannot be proven, the piece says so in Basis: `- unproven src/cart.py:12: REASON`. The
+reason is shown as a note, so that a person can judge it.
+
+If only some breaks of a line go unnoticed, a note names them, as in ``src/cart.py:3: no proof notices if `return 0` becomes
 `return 1` ``. Such a case is missing in the proofs, or makes no difference. Notes are not mistakes.
-The last lines count them, as in `2 of 2 requirements proven, 4 possible weak spots`, and `--json` has the number as `unnoticed`.
+The last lines count the lines with unnoticed breaks, as in `2 of 2 requirements proven, 4 possible weak spots`, and `--json` has the number as `unnoticed`.
 
 A proof that takes longer than 5 minutes is stopped and counts as failed. Set another limit with `timeout` in the
 [rules](#rules).

@@ -182,12 +182,13 @@ impl Policy {
         let Some(seconds) = self.timeout else {
             return child.wait().map(Some);
         };
-        let start = Instant::now();
+        let (start, mut pause) = (Instant::now(), 2);
         while start.elapsed() < Duration::from_secs(seconds) {
             if let Some(status) = child.try_wait()? {
                 return Ok(Some(status));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(pause));
+            pause = (pause * 2).min(50);
         }
         // With everything that it started.
         let id = child.id().to_string();

@@ -91,6 +91,8 @@ given, or if the piece was in that revision already. Otherwise it is a mistake t
 A proof is a test. It proves nothing if it also succeeds when the files are empty that its piece quotes as `source`, other
 than those that the command names. So that piece quotes at least one file. A program looks at that in a copy of the project.
 
+`unproven FILE:LINE: REASON` in Basis says why no proof can notice if this line breaks. Everywhere else it is reasoning.
+
 ## Signatures
 
 The signature of `NAME.puzz.md` is in `NAME.puzz.md.sig`, in hexadecimal digits: 64 bytes of Ed25519 (RFC 8032), then

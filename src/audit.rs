@@ -59,7 +59,7 @@ pub struct Audit {
     pub signatures: bool,
     /// Whether the proofs were run.
     pub prove: bool,
-    /// How many small breaks of the code no proof noticed. The notes name them.
+    /// How many lines have a small break that no proof noticed. Mistakes and notes name them.
     pub unnoticed: usize,
     /// What a person should know, although it is not wrong.
     pub notes: Vec<String>,
@@ -174,15 +174,15 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         out.prove = true;
         let ran: Vec<_> = tests.iter().filter(|t| proofs.contains(*t) && out.passed.contains(&t.1)).collect();
         let revision = rules.before.as_deref().or(since).unwrap_or("HEAD");
-        let (bad, notes, unnoticed) = empty_proofs(&out.puzzle, &ran, base, revision, &unread)?;
-        for (name, command, _) in &bad {
+        let found = empty_proofs(&out.puzzle, &ran, base, revision, &unread)?;
+        for (name, command, _) in &found.empty {
             out.empty.insert((name.clone(), command.clone()));
         }
         good.retain(|t| !out.empty.contains(t));
-        out.puzzle.problems.extend(bad.into_iter().map(|(name, _, problem)| (name, problem)));
-        out.notes.extend(notes);
-        out.unnoticed = unnoticed.len();
-        out.notes.extend(unnoticed);
+        out.puzzle.problems.extend(found.empty.into_iter().map(|(name, _, problem)| (name, problem)));
+        out.puzzle.problems.extend(found.open);
+        out.notes.extend(found.notes);
+        out.unnoticed = found.spots;
         if !proofs.is_empty() && unread.container.is_none() {
             out.notes.push(
                 "the proofs ran with your rights. With --container IMAGE they have no network and change no file".into(),
