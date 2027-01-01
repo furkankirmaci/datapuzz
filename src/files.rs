@@ -33,6 +33,45 @@ pub(crate) fn changed_lines(root: &Path, revision: &str, path: &str, text: &str)
     if !old_file(root, revision, path).is_ok_and(|old| old.is_some()) {
         return all();
     }
+    let Some(diff) = diff(root, revision, path) else { return all() };
+    let mut out = BTreeSet::new();
+    // Such as `@@ -3,0 +4,2 @@`: lines 4 and 5 are new.
+    for head in diff.lines().filter_map(|l| l.strip_prefix("@@ -")) {
+        let new = head.split_once(" +").and_then(|(_, n)| n.split_once(" @@"));
+        let Some((new, _)) = new else { return all() };
+        let (from, count) = new.split_once(',').unwrap_or((new, "1"));
+        let (Ok(from), Ok(count)) = (from.parse::<usize>(), count.parse::<usize>()) else { return all() };
+        out.extend(from..from + count);
+    }
+    out
+}
+
+/// Conditions, errors and assertions that were in the file, and are nowhere in it any more.
+pub(crate) fn lost_checks(root: &Path, revision: &str, path: &str, text: &str) -> Vec<String> {
+    let diff = diff(root, revision, path).unwrap_or_default();
+    let starts = [
+        "if ",
+        "if(",
+        "elif ",
+        "} else if ",
+        "else if ",
+        "unless ",
+        "guard ",
+        "raise",
+        "throw ",
+        "assert",
+        "require(",
+        "expect(",
+        "@",
+    ];
+    let now: BTreeSet<&str> = text.lines().map(str::trim).collect();
+    let old =
+        diff.lines().skip_while(|l| !l.starts_with("@@ ")).filter_map(|l| l.strip_prefix('-')).map(str::trim);
+    old.filter(|l| starts.iter().any(|s| l.starts_with(s)) && !now.contains(l)).map(Into::into).collect()
+}
+
+/// How a file differs from a git revision, without lines around it. Other spaces are no difference.
+fn diff(root: &Path, revision: &str, path: &str) -> Option<String> {
     // `--text`, because the change itself can call its code binary in `.gitattributes`.
     let args = [
         "--literal-pathspecs",
@@ -50,17 +89,7 @@ pub(crate) fn changed_lines(root: &Path, revision: &str, path: &str, text: &str)
         "--",
         path,
     ];
-    let Ok(diff) = git(root, &args) else { return all() };
-    let mut out = BTreeSet::new();
-    // Such as `@@ -3,0 +4,2 @@`: lines 4 and 5 are new.
-    for head in diff.concat().lines().filter_map(|l| l.strip_prefix("@@ -")) {
-        let new = head.split_once(" +").and_then(|(_, n)| n.split_once(" @@"));
-        let Some((new, _)) = new else { return all() };
-        let (from, count) = new.split_once(',').unwrap_or((new, "1"));
-        let (Ok(from), Ok(count)) = (from.parse::<usize>(), count.parse::<usize>()) else { return all() };
-        out.extend(from..from + count);
-    }
-    out
+    Some(git(root, &args).ok()?.concat())
 }
 
 /// A new temporary folder with a name that nobody can guess, and that other users cannot open.
@@ -209,7 +238,9 @@ mod tests {
         assert_eq!(look(&more.replace('\n', "\r\n")), [5, 6, 7, 8, 9, 10]);
         assert!(look(&old.replace("    ", "  ")).is_empty());
         assert_eq!(look(&old.replace("return 1", "return 3")), [4]);
-        assert!(look("def a(x):\n    return 1\n").is_empty());
+        let less = "def a(x):\n    return 1\n";
+        assert!(look(less).is_empty());
+        assert_eq!(lost_checks(&root, "HEAD", "a b.py", less), ["if not x:"]);
         // The change cannot hide its lines by calling the file binary.
         fs::write(root.join(".gitattributes"), "*.py -diff\n").unwrap();
         assert_eq!(look(&more), [5, 6, 7, 8, 9, 10]);

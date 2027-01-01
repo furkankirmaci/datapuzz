@@ -374,8 +374,8 @@ List what the changed code has to do under `## Must`, and give each line a proof
 datapuzz check --strict --prove --container python:3.13-slim
 ```
 
-A proof counts only if it fails without the code. datapuzz also removes changed lines and turns conditions around, in copies
-of the project. If no proof notices, that is a mistake. Here an agent also cut long carts and changed a setting, and proved
+A proof counts only if it fails without the code. datapuzz also removes changed lines, turns conditions around and
+changes numbers, in copies of the project. If no proof notices, that is a mistake. Here an agent also cut long carts and changed a setting, and proved
 neither:
 
 ```console
@@ -388,8 +388,8 @@ mistake  fix: shop.yaml is unproven: no piece with a proof quotes it. Correct th
 - **Where no proof is possible,** the agent writes the reason under `## Basis`. The last line counts these, as in
   `1 excused without proof`. Any reason is accepted, so read them.
 - **Every changed file needs a proof,** except tests, lock files and plain text.
-- **Keep proofs short.** One that takes longer than 10 seconds cannot be looked at closely, and after 5 minutes it is
-  stopped. Set another limit with `timeout` in the [rules](docs/REFERENCE.md#rules).
+- **Keep proofs short.** One that takes longer than 10 seconds, without the time to build, cannot be looked at closely, and
+  after 5 minutes it is stopped. Set another limit with `timeout` in the [rules](docs/REFERENCE.md#rules).
 - **Without `--container`** the proofs run with your rights.
 
 [More about proofs](docs/REFERENCE.md#prove-that-the-work-is-right)
@@ -527,8 +527,9 @@ Then [open an issue](https://github.com/furkankirmaci/datapuzz/issues/new) and t
   conclusion is right.
 - `--prove` shows that the code does what the lines under `## Must` say, in the cases that the proofs try. It cannot show
   that the list is whole. Write the lines of an important task yourself: agents cannot change those of somebody else.
-- `--prove` tries at most 32 changed lines, for half a minute, and says if there were more. For a statement over several
-  lines or a `while` it only gives notes.
+- `--prove` tries changed lines for about half a minute, and says how many were left. For a statement over several lines or a
+  `while` it only gives notes. It knows Python, JavaScript, TypeScript and languages with `;` best.
+- A note says which checks a change took out of the code, but only a reader can tell if that is right.
 - Without signatures, the author is whatever `by` says. A signature proves which key was used. If agents can read each
   other's keys or change the signers file, it proves nothing.
 - `datapuzz run` closes the project folder as a hidden channel, not the rest of the computer. An agent that may write
