@@ -64,17 +64,17 @@ fn is_test(path: &str) -> bool {
 pub(crate) type EmptyProof = (String, String, String);
 
 /// Proofs that say nothing about the code: they also pass if the files that their piece quotes are empty. Looks at it
-/// in a copy. Returns (piece, command, problem), and what could not be told.
+/// in a copy. Returns (piece, command, problem), what could not be told, and the breaks of the code that no proof noticed.
 pub(crate) fn empty_proofs(
     puzzle: &Puzzle,
     proofs: &[&(String, String)],
     root: &Path,
     revision: &str,
     policy: &Policy,
-) -> Result<(Vec<EmptyProof>, Vec<String>)> {
+) -> Result<(Vec<EmptyProof>, Vec<String>, Vec<String>)> {
     let (mut bad, mut notes, mut sound) = (Vec::new(), Vec::new(), Vec::new());
     if proofs.is_empty() {
-        return Ok((bad, notes));
+        return Ok((bad, notes, Vec::new()));
     }
     let list = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
     let copy = || -> Result<PathBuf> {
@@ -136,8 +136,8 @@ pub(crate) fn empty_proofs(
             sound.push(Sound { piece: name, command, files, took });
         }
     }
-    blind_proofs(puzzle, &sound, root, revision, policy, &copy, &mut bad, &mut notes)?;
-    Ok((bad, notes))
+    let unnoticed = blind_proofs(puzzle, &sound, root, revision, policy, &copy, &mut bad, &mut notes)?;
+    Ok((bad, notes, unnoticed))
 }
 
 /// A proof that passes with the code and fails without it.
@@ -157,7 +157,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const SLOW: Duration = Duration::from_secs(10);
 
 /// Breaks the changed lines of the code in many small ways, in copies, and looks which proofs notice. If a piece has only
-/// proofs that notice nothing, they do not count. What no proof at all notices is worth a look.
+/// proofs that notice nothing, they do not count. Returns what no proof at all notices, which is worth a look.
 #[allow(clippy::too_many_arguments)]
 fn blind_proofs(
     puzzle: &Puzzle,
@@ -168,7 +168,7 @@ fn blind_proofs(
     copy: &(dyn Fn() -> Result<PathBuf> + Sync),
     bad: &mut Vec<EmptyProof>,
     notes: &mut Vec<String>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let (proofs, slow): (Vec<&Sound>, Vec<&Sound>) = proofs.iter().partition(|p| p.took < SLOW);
     notes.extend(slow.iter().map(|p| {
         format!("{}: the proof `{}` is too slow to see if it notices broken code", p.piece, p.command)
@@ -190,7 +190,7 @@ fn blind_proofs(
         changes.extend(mutants(file, &text, &lines, most).into_iter().map(|m| (file.as_str(), m)));
     }
     if changes.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let (start, next) = (Instant::now(), AtomicUsize::new(0));
     // For each change that was tried: which proofs look at the file, and whether they noticed.
@@ -252,6 +252,7 @@ fn blind_proofs(
             }
         }
     }
+    let mut unnoticed = Vec::new();
     for (i, result) in &tried {
         let good: Vec<_> = result.iter().filter(|(k, _)| !blind.contains(proofs[*k].piece)).collect();
         if !good.is_empty() && !good.iter().any(|(_, n)| *n) {
@@ -260,10 +261,14 @@ fn blind_proofs(
                 "" => "is gone".into(),
                 new => format!("becomes `{new}`"),
             };
-            notes.push(format!("{file}:{}: no proof notices if `{}` {new}", change.line, change.old.trim()));
+            unnoticed.push(format!(
+                "{file}:{}: no proof notices if `{}` {new}",
+                change.line,
+                change.old.trim()
+            ));
         }
     }
-    Ok(())
+    Ok(unnoticed)
 }
 
 #[cfg(test)]
@@ -365,6 +370,9 @@ mod tests {
         let a = look(&[find("a = 1 + 2"), find("c = 3 < 4")]);
         assert!(a.puzzle.problems.is_empty(), "{:?}", a.puzzle.problems);
         assert!(a.proven()[0].2.is_some());
+        // The number is that of the notes, which name them.
+        assert_eq!(a.notes.iter().filter(|n| n.contains("no proof notices")).count(), 2, "{:?}", a.notes);
+        assert!(crate::report::report(&a).contains("**1 of 1 proven, 2 possible weak spots**"));
         assert!(
             a.notes.iter().any(|n| n == "a.py:2: no proof notices if `b = 7` becomes `b = 8`"),
             "{:?}",

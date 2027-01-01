@@ -285,6 +285,7 @@ fn start() -> Result<ExitCode> {
             let proven = requirements.iter().filter(|r| !r["proven_by"].is_null()).count();
             // To prove nothing is not enough to call the work complete.
             let aimless = audit.prove && requirements.is_empty();
+            let (weak_spots, unnoticed) = (audit.weak_spots(), audit.unnoticed);
             let Audit { puzzle, unseen, skipped, weak, fixed, notes, prove, .. } = audit;
             if hook {
                 if puzzle.problems.is_empty() && unseen.is_empty() {
@@ -316,6 +317,7 @@ fn start() -> Result<ExitCode> {
                     "weak": pairs(&weak, "command"),
                     "fixed": pairs(&fixed, "command"),
                     "dated": pairs(&puzzle.dated, "what"),
+                    "unnoticed": unnoticed,
                     "notes": notes,
                     "pieces": puzzle.pieces.len(),
                     "quotes": puzzle.quotes,
@@ -355,7 +357,7 @@ fn start() -> Result<ExitCode> {
             } else if !requirements.is_empty() {
                 let hint = if proven == 0 { ". Run the proofs with --prove" } else { "" };
                 let hint = if prove { "" } else { hint };
-                println!("{proven} of {} requirements proven{hint}", requirements.len());
+                println!("{proven} of {} requirements proven{weak_spots}{hint}", requirements.len());
             }
             if open {
                 println!("not complete: {} missing, {} not run", gaps.len(), skipped.len());

@@ -59,6 +59,8 @@ pub struct Audit {
     pub signatures: bool,
     /// Whether the proofs were run.
     pub prove: bool,
+    /// How many small breaks of the code no proof noticed. The notes name them.
+    pub unnoticed: usize,
     /// What a person should know, although it is not wrong.
     pub notes: Vec<String>,
     pub strict: bool,
@@ -127,7 +129,7 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
     // What a person allowed by name. All other proofs get no secrets.
     let asked = |c: &String| rules.run.contains(c) || (rules.tests && policy.tests.contains(c));
     let container = rules.container.clone().or_else(|| policy.container.clone());
-    let unread = Policy { unread: true, container, ..policy.clone() };
+    let unread = policy.for_proofs(container);
     if rules.prove && !proofs.is_empty() {
         shell::ready(&unread)?;
     }
@@ -172,13 +174,15 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         out.prove = true;
         let ran: Vec<_> = tests.iter().filter(|t| proofs.contains(*t) && out.passed.contains(&t.1)).collect();
         let revision = rules.before.as_deref().or(since).unwrap_or("HEAD");
-        let (bad, notes) = empty_proofs(&out.puzzle, &ran, base, revision, &unread)?;
+        let (bad, notes, unnoticed) = empty_proofs(&out.puzzle, &ran, base, revision, &unread)?;
         for (name, command, _) in &bad {
             out.empty.insert((name.clone(), command.clone()));
         }
         good.retain(|t| !out.empty.contains(t));
         out.puzzle.problems.extend(bad.into_iter().map(|(name, _, problem)| (name, problem)));
         out.notes.extend(notes);
+        out.unnoticed = unnoticed.len();
+        out.notes.extend(unnoticed);
         if !proofs.is_empty() && unread.container.is_none() {
             out.notes.push(
                 "the proofs ran with your rights. With --container IMAGE they have no network and change no file".into(),
@@ -284,6 +288,15 @@ pub fn untested(puzzle: &Puzzle, passed: &dyn Fn(&str, &str) -> bool) -> Notes {
 }
 
 impl Audit {
+    /// What to say after the number of proven requirements, so that it does not promise too much.
+    pub fn weak_spots(&self) -> String {
+        match self.unnoticed {
+            0 => String::new(),
+            1 => ", 1 possible weak spot".into(),
+            n => format!(", {n} possible weak spots"),
+        }
+    }
+
     /// Each requirement as (piece, requirement, who proved it), without a name if it is open.
     pub fn proven(&self) -> Vec<(&Piece, &Must, Option<&str>)> {
         let holds = |(p, c): &&(&Piece, &String)| {
