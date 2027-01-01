@@ -165,7 +165,8 @@ task of somebody else.
   knows or does not ignore. If a proof cannot run there, a note says so,
 - if its piece quotes no such file,
 - if it is the only one about a file, and takes longer than 10 seconds or fails in that copy. Nobody can see then whether it
-  needs the code. A proof that needs files that git ignores, such as `node_modules`, fails there,
+  needs the code. The copy has links to ignored folders of packages: `node_modules`,
+  `bower_components`, `.venv`, `venv` and `vendor`. A proof that needs other ignored files, such as a build, fails there,
 - if no proof notices that a changed line is gone, or that its condition is the opposite, in a file that a new piece quotes,
 - or if all proofs of its piece also pass when the code is broken. datapuzz breaks the changed lines in up to 32 small ways in
   copies, such as `<` instead of `<=`, for at most half a minute.

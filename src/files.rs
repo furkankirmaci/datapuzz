@@ -38,6 +38,59 @@ pub(crate) fn private_dir(what: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Folders with the packages that a project uses. Too large to copy, and nothing is built in them.
+const PACKAGES: [&str; 5] = ["node_modules", "bower_components", ".venv", "venv", "vendor"];
+
+/// The folders of packages in the project that git ignores, so that a copy of its files lacks them.
+pub(crate) fn packages(root: &Path) -> Vec<String> {
+    let args = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"];
+    let all = git(root, &args).unwrap_or_default().into_iter();
+    let folders = all.filter_map(|p| p.strip_suffix('/').map(String::from));
+    let known = |p: &String| PACKAGES.contains(&p.rsplit('/').next().unwrap_or_default());
+    folders.filter(|p| known(p) && !has_link(root, p) && root.join(p).is_dir()).collect()
+}
+
+/// Makes folders of `root` visible in a copy of it, through links. With `empty`, only places for them, where a container
+/// can put them. What cannot be lent is missing there.
+pub(crate) fn lend(root: &Path, copy: &Path, folders: &[String], empty: bool) {
+    for folder in folders {
+        let (from, to) = (std::path::absolute(root.join(folder)), copy.join(folder));
+        let (Ok(from), Some(parent)) = (from, to.parent()) else { continue };
+        if fs::symlink_metadata(&to).is_ok() || fs::create_dir_all(parent).is_err() {
+            continue;
+        }
+        let _ = if empty { fs::create_dir(&to) } else { link(&from, &to) };
+    }
+}
+
+#[cfg(unix)]
+fn link(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(from, to)
+}
+
+/// A junction, because Windows lets not everybody make a symbolic link.
+#[cfg(windows)]
+fn link(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let (from, to) =
+        (from.display().to_string().replace('/', "\\"), to.display().to_string().replace('/', "\\"));
+    Command::new("cmd").raw_arg(format!("/D /S /C \"mklink /J \"{to}\" \"{from}\"\"")).output().map(drop)
+}
+
+/// Takes the links of `lend` away again, and nothing behind them. False if one is still there. Then the copy must stay, so
+/// that nobody deletes the packages of the project together with it.
+pub(crate) fn take_back(copy: &Path, folders: &[String]) -> bool {
+    folders.iter().all(|folder| {
+        let to = copy.join(folder);
+        let is_link = || fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink());
+        if is_link() {
+            // Both remove only the link itself: the first on Windows, the second elsewhere.
+            let _ = fs::remove_dir(&to).or_else(|_| fs::remove_file(&to));
+        }
+        !is_link()
+    })
+}
+
 /// Whether the path, or a folder on the way to it, is a link.
 pub(crate) fn has_link(root: &Path, path: &str) -> bool {
     let mut full = root.to_path_buf();
@@ -95,6 +148,33 @@ mod tests {
     fn a_log_shows_everything_and_obeys_nothing() {
         assert_eq!(printable("a\u{1b}[2Kb\r\n\tc\rd\u{202e}"), "a\u{fffd}[2Kb\n\tc\u{fffd}d\u{fffd}");
         assert_eq!(printable("x\n::error::y\n  ##vso[z]\n## ok"), "x\n| ::error::y\n|   ##vso[z]\n## ok");
+    }
+
+    #[test]
+    fn packages_are_lent_and_never_deleted() {
+        let root = private_dir("lend").unwrap();
+        let (project, copy) = (root.join("my p"), root.join("copy"));
+        for folder in ["node_modules/x", "app/node_modules/y", "dist", "target"] {
+            fs::create_dir_all(project.join(folder)).unwrap();
+            fs::write(project.join(folder).join("f"), "mine").unwrap();
+        }
+        fs::create_dir_all(&copy).unwrap();
+        git(&project, &["init", "-q"]).unwrap();
+        fs::write(project.join(".gitignore"), "node_modules/\ndist/\ntarget/\n").unwrap();
+        let mut folders = packages(&project);
+        folders.sort();
+        assert_eq!(folders, ["app/node_modules", "node_modules"]);
+        lend(&project, &copy, &folders, false);
+        assert_eq!(fs::read_to_string(copy.join("app/node_modules/y/f")).unwrap(), "mine");
+        assert!(has_link(&copy, "node_modules"), "a link and no copy");
+        assert!(take_back(&copy, &folders) && !copy.join("node_modules").exists());
+        // Even if somebody deletes a copy with the links in it.
+        lend(&project, &copy, &folders, false);
+        fs::remove_dir_all(&copy).unwrap();
+        for file in ["node_modules/x/f", "app/node_modules/y/f"] {
+            assert_eq!(fs::read_to_string(project.join(file)).unwrap(), "mine");
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

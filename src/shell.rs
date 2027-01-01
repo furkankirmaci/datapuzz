@@ -36,7 +36,14 @@ fn starter() -> Result<&'static str> {
 }
 
 /// The command in a container: no network, no rights, and nothing that it can change but `/tmp`.
-fn contained(starter: &str, image: &str, name: &str, command: &str, root: &Path) -> Result<Command> {
+fn contained(
+    starter: &str,
+    image: &str,
+    name: &str,
+    command: &str,
+    root: &Path,
+    policy: &Policy,
+) -> Result<Command> {
     let root = std::path::absolute(root)?;
     let mut out = Command::new(starter);
     out.args(["run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL"]);
@@ -61,6 +68,10 @@ fn contained(starter: &str, image: &str, name: &str, command: &str, root: &Path)
         out.args(["--tmpfs", "/work/.git"]);
     }
     out.args(["--name", name, "-v", &format!("{}:/work:ro", root.display()), "-w", "/work"]);
+    for (folder, place) in &policy.lent {
+        let folder = std::path::absolute(folder)?;
+        out.args(["-v", &format!("{}:/work/{place}:ro", folder.display())]);
+    }
     out.args(["--entrypoint", "sh", image, "-c", command]);
     Ok(out)
 }
@@ -72,8 +83,8 @@ pub(crate) fn ready(policy: &Policy) -> Result<()> {
         bail!("'{image}' is not the name of an image");
     }
     let place = private_dir("output")?;
-    let out =
-        contained(starter()?, image, &name_of(&place), "true", &place).and_then(|mut c| Ok(c.output()?));
+    let out = contained(starter()?, image, &name_of(&place), "true", &place, policy)
+        .and_then(|mut c| Ok(c.output()?));
     let _ = fs::remove_dir_all(&place);
     let out = out?;
     if !out.status.success() {
@@ -99,7 +110,9 @@ pub(crate) fn run(command: &str, root: &Path, policy: &Policy) -> Option<String>
         let out = fs::File::create(&file)?;
         let starter = image.map(|_| starter()).transpose()?;
         let mut shell = match (image, starter) {
-            (Some(image), Some(starter)) => contained(starter, image, &name_of(&path), command, root)?,
+            (Some(image), Some(starter)) => {
+                contained(starter, image, &name_of(&path), command, root, policy)?
+            }
             _ => shell(command),
         };
         policy.limit(&mut shell);
