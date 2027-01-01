@@ -72,6 +72,9 @@ pub struct Policy {
     /// Whether a command gets no variables that look like secrets. For commands that nobody read.
     #[serde(skip)]
     pub unread: bool,
+    /// Folders that a container shows in a copy of the project, as (folder, place in the copy).
+    #[serde(skip)]
+    pub lent: Vec<(std::path::PathBuf, String)>,
 }
 
 fn is_secret(name: &str) -> bool {
@@ -114,6 +117,17 @@ impl Policy {
     pub(crate) fn for_proofs(&self, container: Option<String>) -> Policy {
         let timeout = self.timeout.or(Some(PROOF_TIMEOUT));
         Policy { unread: true, container, timeout, ..self.clone() }
+    }
+
+    /// Whether commands run in a container. Those that a person allowed do not.
+    pub(crate) fn contains(&self) -> bool {
+        self.unread && self.container.is_some()
+    }
+
+    /// The same for a copy of the project that lacks these folders.
+    pub(crate) fn in_copy(&self, root: &std::path::Path, folders: &[String]) -> Policy {
+        let lent = folders.iter().filter(|_| self.contains()).map(|f| (root.join(f), f.clone())).collect();
+        Policy { lent, ..self.clone() }
     }
 
     pub fn parse(text: &str) -> Result<Self> {

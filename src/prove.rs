@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 
-use crate::files::{git, has_link, inside, mentions, old_file, private_dir};
+use crate::files::{git, has_link, inside, lend, mentions, old_file, packages, private_dir, take_back};
 use crate::mutate::{is_text, mutants};
 use crate::piece::Basis;
 use crate::policy::Policy;
@@ -29,6 +29,8 @@ pub(crate) fn passing_in(
     let commit = commit.first().context("no such revision")?.trim().to_string();
     let prefix = git(root, &["rev-parse", "--show-prefix"])?;
     let prefix = prefix.first().map(|p| p.trim().to_string()).unwrap_or_default();
+    let folders = packages(root);
+    let policy = &policy.in_copy(root, &folders);
     let mut passing = BTreeSet::new();
     for command in commands {
         let old = private_dir("old")?;
@@ -45,8 +47,14 @@ pub(crate) fn passing_in(
                 fs::create_dir_all(to.parent().unwrap_or(&base))?;
                 fs::copy(root.join(w), to).map(drop)
             });
+        lend(root, &base, &folders, policy.contains());
         if copied.is_ok() && run(command, &base, policy).is_none() {
             passing.insert(command.clone());
+        }
+        if !take_back(&base, &folders) {
+            bail!(
+                "cannot remove a link to packages in {path}. Remove it by hand before you delete that folder"
+            );
         }
         git(root, &["worktree", "remove", "--force", &path])?;
         copied?;
@@ -58,6 +66,14 @@ pub(crate) fn passing_in(
 fn is_test(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     ["test", "spec", "check"].iter().any(|w| path.contains(w))
+}
+
+/// Whether a command loads the file as code, as in `node -e "require('./src/cart.js')"`. Then it is no test that it runs.
+fn loads(command: &str, file: &str) -> bool {
+    command.match_indices(file).any(|(i, _)| {
+        let before = command[..i].trim_end_matches("./").trim_end_matches(['"', '\'', '`', '\\']);
+        ["require(", "import(", "require ", "import ", "from "].iter().any(|w| before.ends_with(w))
+    })
 }
 
 /// A proof that does not count, as (piece, command, problem).
@@ -95,6 +111,8 @@ pub(crate) fn empty_proofs(
         return Ok(out);
     }
     let list = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+    let folders = packages(root);
+    let policy = &policy.in_copy(root, &folders);
     let copy = || -> Result<PathBuf> {
         let to = private_dir("proof")?;
         for file in &list {
@@ -105,7 +123,13 @@ pub(crate) fn empty_proofs(
                 fs::copy(from, to)?;
             }
         }
+        lend(root, &to, &folders, policy.contains());
         Ok(to)
+    };
+    let remove = |place: &Path| {
+        if take_back(place, &folders) {
+            let _ = fs::remove_dir_all(place);
+        }
     };
     for (name, command) in proofs {
         let Some(piece) = puzzle.pieces.get(name) else { continue };
@@ -114,7 +138,11 @@ pub(crate) fn empty_proofs(
             .iter()
             .filter_map(|b| match b {
                 // The test itself is not what it tests.
-                Basis::Quote { tool: false, file, .. } if !mentions(command, file) => Some(file.as_str()),
+                Basis::Quote { tool: false, file, .. }
+                    if !mentions(command, file) || loads(command, file) =>
+                {
+                    Some(file.as_str())
+                }
                 _ => None,
             })
             .filter(|f| inside(root, f).is_some() && !has_link(root, f))
@@ -144,7 +172,7 @@ pub(crate) fn empty_proofs(
             blank = blank.and_then(|()| fs::write(&path, ""));
         }
         let without = blank.is_ok() && run(command, &place, policy).is_none();
-        let _ = fs::remove_dir_all(&place);
+        remove(&place);
         blank?;
         Ok((whole, took, without))
     })?;
@@ -161,15 +189,15 @@ pub(crate) fn empty_proofs(
                 "{name}: cannot tell if the proof `{command}` needs {code}, because it fails in a copy of the project"
             ));
             if fresh.contains(name) {
-                let why = "its proof fails in a copy of the project, which has no files that git ignores and none that \
-                           an earlier run left behind";
+                let why = "its proof fails in a copy of the project, which lacks files that git ignores, other than \
+                           packages, and what an earlier run left behind";
                 out.unclear.extend(files.into_iter().map(|f| (f, why)));
             }
         } else {
             sound.push(Sound { piece: name, command, files, took });
         }
     }
-    blind_proofs(puzzle, fresh, &sound, root, revision, policy, &copy, &mut out)?;
+    blind_proofs(puzzle, fresh, &sound, root, revision, policy, &copy, &remove, &mut out)?;
     Ok(out)
 }
 
@@ -230,6 +258,7 @@ fn blind_proofs(
     revision: &str,
     policy: &Policy,
     copy: &(dyn Fn() -> Result<PathBuf> + Sync),
+    remove: &(dyn Fn(&Path) + Sync),
     out: &mut Found,
 ) -> Result<()> {
     let (mut proofs, slow): (Vec<&Sound>, Vec<&Sound>) = proofs.iter().partition(|p| p.took < SLOW);
@@ -300,7 +329,7 @@ fn blind_proofs(
             tried.push((i, noticed));
             put(&text, 4 * i as u64 + 4)?;
         }
-        let _ = fs::remove_dir_all(&place);
+        remove(&place);
         Ok(tried)
     };
     let (strong, mut weak): (Vec<usize>, Vec<usize>) = (0..changes.len()).partition(|i| changes[*i].1.strong);
@@ -419,6 +448,21 @@ pub(crate) fn excuse<'a>(
 mod tests {
     use super::*;
     use crate::audit::{Rules, audit};
+
+    #[test]
+    fn code_that_a_command_loads_is_no_test() {
+        for command in [
+            "node -e \"require('./src/a.js')\"",
+            "node -e \"import(\\\"./src/a.js\\\").then(f)\"",
+            "node --input-type=module -e \"import f from './src/a.js'\"",
+            "php -r \"require 'src/a.js';\"",
+        ] {
+            assert!(loads(command, "src/a.js"), "{command}");
+        }
+        for command in ["node src/a.js", "node -e \"fs.readFileSync('src/a.js')\"", "node \"./src/a.js\""] {
+            assert!(!loads(command, "src/a.js"), "{command}");
+        }
+    }
 
     #[test]
     fn a_proof_needs_the_code() {
