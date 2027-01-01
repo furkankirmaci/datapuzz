@@ -1,6 +1,6 @@
 //! Does a test or proof show anything? It must fail without the change, without the code, or if the code is broken.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,18 +63,29 @@ fn is_test(path: &str) -> bool {
 /// A proof that does not count, as (piece, command, problem).
 pub(crate) type EmptyProof = (String, String, String);
 
+/// What a look at the proofs found.
+#[derive(Default)]
+pub(crate) struct Found {
+    pub empty: Vec<EmptyProof>,
+    /// Lines that no proof looks at: it also passes if they are gone or do the opposite. As (piece, problem).
+    pub open: Vec<(String, String)>,
+    pub notes: Vec<String>,
+    /// How many lines have a break that no proof noticed.
+    pub spots: usize,
+}
+
 /// Proofs that say nothing about the code: they also pass if the files that their piece quotes are empty. Looks at it
-/// in a copy. Returns (piece, command, problem), what could not be told, and the breaks of the code that no proof noticed.
+/// in copies, and then whether the others notice broken code.
 pub(crate) fn empty_proofs(
     puzzle: &Puzzle,
     proofs: &[&(String, String)],
     root: &Path,
     revision: &str,
     policy: &Policy,
-) -> Result<(Vec<EmptyProof>, Vec<String>, Vec<String>)> {
-    let (mut bad, mut notes, mut sound) = (Vec::new(), Vec::new(), Vec::new());
+) -> Result<Found> {
+    let (mut out, mut sound, mut todo) = (Found::default(), Vec::new(), Vec::new());
     if proofs.is_empty() {
-        return Ok((bad, notes, Vec::new()));
+        return Ok(out);
     }
     let list = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
     let copy = || -> Result<PathBuf> {
@@ -101,20 +112,26 @@ pub(crate) fn empty_proofs(
             })
             .filter(|f| inside(root, f).is_some() && !has_link(root, f))
             .collect();
-        let mut add = |problem: String| bad.push((name.clone(), command.clone(), problem));
         if code.is_empty() {
             // The code of an older piece can have moved since.
             if puzzle.record.of(name).is_none() {
-                add(format!("quote the code that the proof `{command}` is about, with source FILE: \"...\""));
+                let problem =
+                    format!("quote the code that the proof `{command}` is about, with source FILE: \"...\"");
+                out.empty.push((name.clone(), command.clone(), problem));
             }
             continue;
         }
+        todo.push((name, command, code));
+    }
+    // Whether it passes in a copy, how long that takes, and whether it passes without the code.
+    let tries = in_parallel(todo.len(), |i| {
+        let (_, command, code) = &todo[i];
         let place = copy()?;
         let start = Instant::now();
         let whole = run(command, &place, policy).is_none();
         let took = start.elapsed();
         let mut blank = Ok(());
-        for file in &code {
+        for file in code {
             let path = place.join(file);
             blank = blank.and_then(|()| fs::create_dir_all(path.parent().unwrap_or(&place)));
             blank = blank.and_then(|()| fs::write(&path, ""));
@@ -122,22 +139,55 @@ pub(crate) fn empty_proofs(
         let without = blank.is_ok() && run(command, &place, policy).is_none();
         let _ = fs::remove_dir_all(&place);
         blank?;
+        Ok((whole, took, without))
+    })?;
+    for ((name, command, code), (whole, took, without)) in todo.into_iter().zip(tries) {
         let files: BTreeSet<String> = code.iter().map(ToString::to_string).collect();
         let code = code.into_iter().collect::<Vec<_>>().join(", ");
         if without {
-            add(format!(
+            let problem = format!(
                 "the proof `{command}` also passes if {code} is empty, so it proves nothing about it"
-            ));
+            );
+            out.empty.push((name.clone(), command.clone(), problem));
         } else if !whole {
-            notes.push(format!(
+            out.notes.push(format!(
                 "{name}: cannot tell if the proof `{command}` needs {code}, because it fails in a copy of the project"
             ));
         } else {
             sound.push(Sound { piece: name, command, files, took });
         }
     }
-    let unnoticed = blind_proofs(puzzle, &sound, root, revision, policy, &copy, &mut bad, &mut notes)?;
-    Ok((bad, notes, unnoticed))
+    blind_proofs(puzzle, &sound, root, revision, policy, &copy, &mut out)?;
+    Ok(out)
+}
+
+/// Does `work` for each number below `count` in a few threads. The results are in order.
+fn in_parallel<T: Send>(count: usize, work: impl Fn(usize) -> Result<T> + Sync) -> Result<Vec<T>> {
+    let next = AtomicUsize::new(0);
+    let some = || -> Result<Vec<(usize, T)>> {
+        let mut out = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= count {
+                return Ok(out);
+            }
+            out.push((i, work(i)?));
+        }
+    };
+    let mut all = Vec::new();
+    for part in in_threads(count, some) {
+        all.extend(part?);
+    }
+    all.sort_by_key(|(i, _)| *i);
+    Ok(all.into_iter().map(|(_, t)| t).collect())
+}
+
+fn in_threads<T: Send>(most: usize, work: impl Fn() -> Result<T> + Sync) -> Vec<Result<T>> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 8).min(most);
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..threads).map(|_| s.spawn(&work)).collect();
+        all.into_iter().map(|t| t.join().unwrap_or_else(|_| bail!("a check stopped"))).collect()
+    })
 }
 
 /// A proof that passes with the code and fails without it.
@@ -151,13 +201,14 @@ struct Sound<'a> {
 /// A change of the code by its number, and for each proof by its number: did it notice?
 type Tried = (usize, Vec<(usize, bool)>);
 
-/// How many changes of the code are tried at most, and for how long. A proof that is slower than `SLOW` is left out.
-const CHANGES: usize = 16;
-const PATIENCE: Duration = Duration::from_secs(60);
+/// How many changes of the code are tried at most, how many if they are small ones, and for how long. A proof that is slower than `SLOW` is left out.
+const CHANGES: usize = 32;
+const SMALL: usize = 16;
+const PATIENCE: Duration = Duration::from_secs(30);
 const SLOW: Duration = Duration::from_secs(10);
 
 /// Breaks the changed lines of the code in many small ways, in copies, and looks which proofs notice. If a piece has only
-/// proofs that notice nothing, they do not count. Returns what no proof at all notices, which is worth a look.
+/// proofs that notice nothing, they do not count. A new piece must have a proof that notices when a line of its code breaks.
 #[allow(clippy::too_many_arguments)]
 fn blind_proofs(
     puzzle: &Puzzle,
@@ -166,11 +217,12 @@ fn blind_proofs(
     revision: &str,
     policy: &Policy,
     copy: &(dyn Fn() -> Result<PathBuf> + Sync),
-    bad: &mut Vec<EmptyProof>,
-    notes: &mut Vec<String>,
-) -> Result<Vec<String>> {
-    let (proofs, slow): (Vec<&Sound>, Vec<&Sound>) = proofs.iter().partition(|p| p.took < SLOW);
-    notes.extend(slow.iter().map(|p| {
+    out: &mut Found,
+) -> Result<()> {
+    let (mut proofs, slow): (Vec<&Sound>, Vec<&Sound>) = proofs.iter().partition(|p| p.took < SLOW);
+    // One that notices saves the others of its piece, so the quick ones come first.
+    proofs.sort_by_key(|p| p.took);
+    out.notes.extend(slow.iter().map(|p| {
         format!("{}: the proof `{}` is too slow to see if it notices broken code", p.piece, p.command)
     }));
     let mut changes = Vec::new();
@@ -190,15 +242,17 @@ fn blind_proofs(
         changes.extend(mutants(file, &text, &lines, most).into_iter().map(|m| (file.as_str(), m)));
     }
     if changes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let (start, next) = (Instant::now(), AtomicUsize::new(0));
+    let start = Instant::now();
     // For each change that was tried: which proofs look at the file, and whether they noticed.
-    let work = || -> Result<Vec<Tried>> {
-        let (place, mut out) = (copy()?, Vec::new());
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some((file, change)) = changes.get(i).filter(|_| start.elapsed() < PATIENCE) else { break };
+    let work = |next: &AtomicUsize, todo: &[usize]| -> Result<Vec<Tried>> {
+        let (place, mut tried) = (copy()?, Vec::new());
+        while let Some(&i) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if start.elapsed() >= PATIENCE {
+                break;
+            }
+            let (file, change) = &changes[i];
             let path = place.join(file);
             let text = fs::read_to_string(&path)?;
             // Python and make do not see a change of the same length within a second.
@@ -208,29 +262,46 @@ fn blind_proofs(
                 Ok(fs::File::options().write(true).open(&path)?.set_modified(time)?)
             };
             put(&change.apply(&text), 4 * i as u64 + 2)?;
-            let looks = proofs.iter().enumerate().filter(|(_, p)| p.files.contains(*file));
-            let noticed = looks.map(|(k, p)| {
-                let limit = (p.took.as_secs() * 4 + 5).min(policy.timeout.unwrap_or(u64::MAX));
+            let (mut noticed, mut done) = (Vec::new(), BTreeSet::new());
+            for (k, p) in proofs.iter().enumerate().filter(|(_, p)| p.files.contains(*file)) {
+                if done.contains(p.piece) {
+                    continue;
+                }
+                let limit = (p.took.as_secs_f64() * 4.0).ceil() as u64 + 2;
+                let limit = limit.min(policy.timeout.unwrap_or(u64::MAX));
                 let policy = Policy { timeout: Some(limit), ..policy.clone() };
-                (k, run(p.command, &place, &policy).is_some())
-            });
-            out.push((i, noticed.collect()));
+                let broken = run(p.command, &place, &policy).is_some();
+                if broken {
+                    done.insert(p.piece);
+                }
+                noticed.push((k, broken));
+            }
+            tried.push((i, noticed));
             put(&text, 4 * i as u64 + 4)?;
         }
         let _ = fs::remove_dir_all(&place);
-        Ok(out)
+        Ok(tried)
     };
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
-    let mut tried = Vec::new();
-    for part in std::thread::scope(|s| {
-        let all: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
-        all.into_iter().map(|t| t.join().unwrap_or_else(|_| bail!("a check stopped"))).collect::<Vec<_>>()
-    }) {
+    let (strong, mut weak): (Vec<usize>, Vec<usize>) = (0..changes.len()).partition(|i| changes[*i].1.strong);
+    let mut tried: Vec<Tried> = Vec::new();
+    let next = AtomicUsize::new(0);
+    for part in in_threads(strong.len(), || work(&next, &strong)) {
+        tried.extend(part?);
+    }
+    // If nothing looks at a line, smaller changes of it tell nothing new.
+    let place = |i: usize| (changes[i].0, changes[i].1.line);
+    let open: BTreeSet<_> =
+        tried.iter().filter(|(_, r)| !r.iter().any(|(_, n)| *n)).map(|(i, _)| place(*i)).collect();
+    weak.retain(|i| !open.contains(&place(*i)));
+    weak.truncate(SMALL.saturating_sub(strong.len()));
+    let most = strong.len() + weak.len();
+    let next = AtomicUsize::new(0);
+    for part in in_threads(weak.len(), || work(&next, &weak)) {
         tried.extend(part?);
     }
     tried.sort();
-    if tried.len() < changes.len() {
-        notes.push(format!("only {} of {} small changes of the code were tried", tried.len(), changes.len()));
+    if tried.len() < most {
+        out.notes.push(format!("only {} of {} small changes of the code were tried", tried.len(), most));
     }
     let pieces: BTreeSet<&String> = proofs.iter().map(|p| p.piece).collect();
     let mut blind = BTreeSet::new();
@@ -248,27 +319,64 @@ fn blind_proofs(
                     p.command,
                     seen.len()
                 );
-                bad.push((piece.clone(), p.command.clone(), problem));
+                out.empty.push((piece.clone(), p.command.clone(), problem));
             }
         }
     }
-    let mut unnoticed = Vec::new();
+    // For each line: what it became unnoticed, and whether that shows that nothing looks at it.
+    let mut lines: BTreeMap<(&str, usize), (Vec<String>, bool)> = BTreeMap::new();
     for (i, result) in &tried {
-        let good: Vec<_> = result.iter().filter(|(k, _)| !blind.contains(proofs[*k].piece)).collect();
-        if !good.is_empty() && !good.iter().any(|(_, n)| *n) {
-            let (file, change) = &changes[*i];
-            let new = match change.new.trim() {
-                "" => "is gone".into(),
-                new => format!("becomes `{new}`"),
-            };
-            unnoticed.push(format!(
-                "{file}:{}: no proof notices if `{}` {new}",
-                change.line,
-                change.old.trim()
-            ));
+        let mut good = result.iter().filter(|(k, _)| !blind.contains(proofs[*k].piece)).peekable();
+        if good.peek().is_none() {
+            continue;
+        }
+        let (file, change) = &changes[*i];
+        if !good.any(|(_, n)| *n) {
+            let (unnoticed, unseen) = lines.entry((file, change.line)).or_default();
+            unnoticed.push(match (change.strong, change.new.trim()) {
+                (_, "" | "pass") => "is gone".to_string(),
+                (true, _) => "does the opposite".into(),
+                (false, new) => format!("becomes `{new}`"),
+            });
+            *unseen |= change.strong;
         }
     }
-    Ok(unnoticed)
+    for ((file, line), (unnoticed, unseen)) in lines {
+        let place = format!("{file}:{line}");
+        let text = fs::read_to_string(root.join(file))?;
+        let old = text.lines().nth(line - 1).unwrap_or_default().trim();
+        let what = format!("no proof notices if `{old}` {}", unnoticed.join(" or "));
+        let new = |p: &&&Sound| puzzle.record.of(p.piece).is_none() && !blind.contains(p.piece);
+        let owner = proofs.iter().filter(new).find(|p| p.files.contains(file));
+        if let Some((piece, why)) = excuse(puzzle, &place) {
+            out.notes.push(format!("{place}: {what}. {piece} says: {why}"));
+            continue;
+        }
+        out.spots += 1;
+        match owner.filter(|_| unseen) {
+            Some(p) => {
+                // To say once what to do is enough.
+                let hint = if out.open.iter().any(|(name, _)| name == p.piece) {
+                    String::new()
+                } else {
+                    format!(". Prove a case that needs this line, or write `- unproven {place}: REASON`")
+                };
+                out.open.push((p.piece.clone(), format!("{place}: {what}{hint}")));
+            }
+            None => out.notes.push(format!("{place}: {what}")),
+        }
+    }
+    Ok(())
+}
+
+/// Why no proof can notice a break of this line, as a new piece says it in Basis: `unproven FILE:LINE: REASON`.
+fn excuse<'a>(puzzle: &'a Puzzle, place: &str) -> Option<(&'a str, &'a str)> {
+    let new = puzzle.live().filter(|p| puzzle.record.of(&p.name).is_none());
+    new.flat_map(|p| p.basis.iter().map(move |b| (p, b))).find_map(|(p, b)| {
+        let Basis::Inference(text) = b else { return None };
+        let why = text.strip_prefix("unproven ")?.trim_start().strip_prefix(place)?.strip_prefix(':')?.trim();
+        (!why.is_empty()).then_some((p.name.as_str(), why))
+    })
 }
 
 #[cfg(test)]
@@ -368,17 +476,25 @@ mod tests {
         assert!(format!("{:?}", a.puzzle.problems).contains("does not look at what the code does"));
         assert!(a.proven()[0].2.is_none());
         let a = look(&[find("a = 1 + 2"), find("c = 3 < 4")]);
-        assert!(a.puzzle.problems.is_empty(), "{:?}", a.puzzle.problems);
+        // Nothing looks at the second line.
+        assert_eq!(a.puzzle.problems.len(), 1, "{:?}", a.puzzle.problems);
+        let problem = &a.puzzle.problems[0].1;
+        assert!(problem.starts_with("a.py:2: no proof notices if `b = 7` is gone."), "{problem}");
         assert!(a.proven()[0].2.is_some());
-        // The number is that of the notes, which name them.
-        assert_eq!(a.notes.iter().filter(|n| n.contains("no proof notices")).count(), 2, "{:?}", a.notes);
-        assert!(crate::report::report(&a).contains("**1 of 1 proven, 2 possible weak spots**"));
-        assert!(
-            a.notes.iter().any(|n| n == "a.py:2: no proof notices if `b = 7` becomes `b = 8`"),
-            "{:?}",
-            a.notes
-        );
-        assert!(!a.notes.iter().any(|n| n.starts_with("a.py:1") || n.starts_with("a.py:3")), "{:?}", a.notes);
+        assert!(crate::report::report(&a).contains("**1 of 1 proven, 1 possible weak spot**"));
+        // A reason settles it, and a person sees the reason. It is about this line only.
+        let with = |why: &str| {
+            let a = look(&[find("a = 1 + 2"), format!("{}`\n{why}\n- because `x", find("c = 3 < 4"))]);
+            (a.puzzle.problems.len(), a.unnoticed, a.notes.iter().any(|n| n.ends_with("fix says: a label")))
+        };
+        assert_eq!(with("- unproven a.py:2: a label"), (0, 0, true));
+        assert_eq!(with("- unproven a.py:2:"), (1, 1, false));
+        assert_eq!(with("- unproven a.py:21: a label"), (1, 1, false));
+        // One break of the line is noticed, so the other is only a note.
+        let a = look(&[find("a = 1 + 2"), find("b = "), find("c = 3 < 4")]);
+        assert!(a.puzzle.problems.is_empty() && a.unnoticed == 1, "{:?}", a.puzzle.problems);
+        let note = "a.py:2: no proof notices if `b = 7` becomes `b = 8`";
+        assert!(a.notes.iter().any(|n| n == note), "{:?}", a.notes);
         assert_eq!(fs::read_to_string(root.join("a.py")).unwrap(), "a = 1 + 2\nb = 7\nc = 3 < 4\n");
         fs::remove_dir_all(&root).unwrap();
     }

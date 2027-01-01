@@ -372,8 +372,8 @@ List what the changed code has to do under `## Must`, and give each line a proof
 datapuzz check --strict --prove --container python:3.13-slim
 ```
 
-A proof counts only if it fails without the code. datapuzz also breaks the changed lines in small ways, and notes what no
-proof notices. Without `--container` the proofs run with your rights.
+A proof counts only if it fails without the code. datapuzz also breaks the changed lines. If no
+proof notices that a line is gone or does the opposite, that is a mistake. Without `--container` the proofs run with your rights.
 [More about proofs](docs/REFERENCE.md#prove-that-the-work-is-right)
 
 ### Sign pieces
