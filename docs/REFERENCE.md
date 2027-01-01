@@ -171,6 +171,9 @@ task of somebody else.
 - or if all proofs of its piece also pass when the code is broken. datapuzz breaks the changed lines in up to 32 small ways in
   copies, such as `<` instead of `<=`, for at most half a minute.
 
+git tells which lines changed. So a new line counts even if the same text stands elsewhere in the file, and so does a line that
+moved. Other spaces alone are no change.
+
 If a line, such as a log message, cannot be proven, the piece says so in Basis: `- unproven src/cart.py:12: REASON`. The
 reason is shown as a note, so that a person can judge it, and the last lines count it, as in `2 excused without proof`.
 

@@ -1,5 +1,6 @@
 //! Git, and files in general. Knows nothing of pieces.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -23,6 +24,43 @@ pub(crate) fn old_file(root: &Path, revision: &str, path: &str) -> Result<Option
     }
     let text = git(root, &["show", "--end-of-options", &format!("{revision}:./{path}")])?;
     Ok(Some(text.concat()))
+}
+
+/// The numbers of the lines that are new or changed since a git revision. All of them if the file was not there, or if git
+/// cannot tell. Other spaces alone are no change. Where a line stands counts: the same text elsewhere does not make it old.
+pub(crate) fn changed_lines(root: &Path, revision: &str, path: &str, text: &str) -> BTreeSet<usize> {
+    let all = || (1..=text.lines().count()).collect();
+    if !old_file(root, revision, path).is_ok_and(|old| old.is_some()) {
+        return all();
+    }
+    // `--text`, because the change itself can call its code binary in `.gitattributes`.
+    let args = [
+        "--literal-pathspecs",
+        "diff",
+        "--text",
+        "-w",
+        "-U0",
+        "--inter-hunk-context=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--end-of-options",
+        revision,
+        "--",
+        path,
+    ];
+    let Ok(diff) = git(root, &args) else { return all() };
+    let mut out = BTreeSet::new();
+    // Such as `@@ -3,0 +4,2 @@`: lines 4 and 5 are new.
+    for head in diff.concat().lines().filter_map(|l| l.strip_prefix("@@ -")) {
+        let new = head.split_once(" +").and_then(|(_, n)| n.split_once(" @@"));
+        let Some((new, _)) = new else { return all() };
+        let (from, count) = new.split_once(',').unwrap_or((new, "1"));
+        let (Ok(from), Ok(count)) = (from.parse::<usize>(), count.parse::<usize>()) else { return all() };
+        out.extend(from..from + count);
+    }
+    out
 }
 
 /// A new temporary folder with a name that nobody can guess, and that other users cannot open.
@@ -148,6 +186,35 @@ mod tests {
     fn a_log_shows_everything_and_obeys_nothing() {
         assert_eq!(printable("a\u{1b}[2Kb\r\n\tc\rd\u{202e}"), "a\u{fffd}[2Kb\n\tc\u{fffd}d\u{fffd}");
         assert_eq!(printable("x\n::error::y\n  ##vso[z]\n## ok"), "x\n| ::error::y\n|   ##vso[z]\n## ok");
+    }
+
+    #[test]
+    fn a_line_is_new_even_if_its_text_is_not() {
+        let root = private_dir("lines").unwrap();
+        let old = "def a(x):\n    if not x:\n        return 0\n    return 1\n";
+        fs::write(root.join("a b.py"), old).unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+        git(&root, &["config", "core.autocrlf", "false"]).unwrap();
+        git(&root, &["add", "."]).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+        git(&root, &[&who[..], &["commit", "-qm", "x", "--no-verify"]].concat()).unwrap();
+        let look = |text: &str| -> Vec<usize> {
+            fs::write(root.join("a b.py"), text).unwrap();
+            changed_lines(&root, "HEAD", "a b.py", text).into_iter().collect()
+        };
+        assert!(look(old).is_empty());
+        let more = format!("{old}\n\ndef b(x):\n    if not x:\n        return 0\n    return 2\n");
+        assert_eq!(look(&more), [5, 6, 7, 8, 9, 10]);
+        // Other ends of lines, and other spaces, are no change.
+        assert_eq!(look(&more.replace('\n', "\r\n")), [5, 6, 7, 8, 9, 10]);
+        assert!(look(&old.replace("    ", "  ")).is_empty());
+        assert_eq!(look(&old.replace("return 1", "return 3")), [4]);
+        assert!(look("def a(x):\n    return 1\n").is_empty());
+        // The change cannot hide its lines by calling the file binary.
+        fs::write(root.join(".gitattributes"), "*.py -diff\n").unwrap();
+        assert_eq!(look(&more), [5, 6, 7, 8, 9, 10]);
+        assert_eq!(changed_lines(&root, "HEAD", "new.py", "a\nb\n").len(), 2);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
