@@ -173,6 +173,14 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         out.notes.extend(later.iter().map(|p| {
             format!("{}: is not signed yet. That is not your task: `datapuzz run` does it with --key", p.name)
         }));
+        let old = signers.not_post_quantum();
+        if !old.is_empty() {
+            out.notes.push(format!(
+                "the signers file has old keys, which a quantum computer could break, of: {}. Make new ones with \
+                 `datapuzz key`",
+                old.join(", ")
+            ));
+        }
         let bad = signers.check(dir, now.into_iter());
         out.puzzle.problems.extend(bad);
         out.signatures = true;

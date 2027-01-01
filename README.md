@@ -40,7 +40,7 @@ quoted line really is in `src/cart.py`.
 - **Evidence that is checked.** A quote must be in the file it names. A claim can also name a test, which you can have run.
 - **Nothing on the side.** Changed files that no piece names, and text that Markdown hides, are reported.
 - **A record that lasts.** Objections stay visible. A chain of hashes shows if a piece was changed or removed.
-- **Proof of the author.** Pieces can be signed.
+- **Proof of the author.** Pieces can be signed, in a way that also holds against quantum computers.
 - **A report for people.** One page with the result, how it was reached, who objected and what nobody verified.
 
 It works with any agent that can read and write files. The checks never call an AI model.
@@ -356,6 +356,9 @@ datapuzz key helper ../helper.key >> signers.txt
 datapuzz run helper "python my_agent.py" --key ../helper.key
 datapuzz check --signers signers.txt
 ```
+
+Each signature is two in one, ML-DSA-65 and Ed25519, and both must be right. Keys from before that still work, but
+`check` tells you to [replace them](docs/REFERENCE.md#replace-old-keys).
 
 Every piece then needs a signature, also yours: `datapuzz sign ../lead.key puzzle/goal.puzz.md`. Keep the keys outside
 the project.
