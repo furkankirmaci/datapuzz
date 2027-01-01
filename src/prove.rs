@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 
+use crate::ask::questions;
 use crate::files::{changed_lines, git, has_link, inside, lend, mentions, packages, private_dir, take_back};
 use crate::mutate::{comment, is_text, mutants, own_tests};
 use crate::piece::Basis;
@@ -301,6 +302,7 @@ fn blind_proofs(
         let why = "its proof takes longer than 10 seconds, so nobody can see if it notices broken code";
         out.unclear.extend(p.files.iter().map(|f| (f.clone(), why)));
     }
+    let mut asked: Vec<(&Sound, &str, usize, String)> = Vec::new();
     let mut lines_in_all = 0;
     let mut changes = Vec::new();
     let files: BTreeSet<&String> = proofs.iter().flat_map(|p| &p.files).filter(|f| !is_text(f)).collect();
@@ -311,11 +313,27 @@ fn blind_proofs(
         if lines.is_empty() && proofs.iter().any(|p| new(&p)) {
             lines = (1..=text.lines().count()).collect();
         }
+        if let Some(p) = proofs.iter().find(|p| policy.questions && new(p)) {
+            let tests = tests(root, puzzle, p.piece, file)?;
+            for q in questions(file, &text, &lines) {
+                let place = format!("{file}:{}", q.line);
+                let inputs = said(puzzle, fresh, "tried ", &place);
+                let inputs: Vec<&str> = inputs
+                    .into_iter()
+                    .filter_map(|(_, i)| i.trim().strip_prefix('"')?.strip_suffix('"'))
+                    .collect();
+                let seen = tests.iter().any(|t| q.seen(t));
+                if !seen && !inputs.iter().any(|i| q.fits(i) && tests.iter().any(|t| t.contains(i))) {
+                    asked.push((p, file, q.line, q.ask().into()));
+                }
+            }
+        }
         let most = (CHANGES / files.len()).max(2);
         let all = mutants(file, &text, &lines, usize::MAX);
         lines_in_all += all.iter().map(|m| m.line).collect::<BTreeSet<_>>().len();
         changes.extend(mutants(file, &text, &lines, most).into_iter().map(|m| (file.as_str(), m)));
     }
+    ask(puzzle, fresh, &asked, root, out)?;
     if changes.is_empty() {
         out.covered.extend(proofs.iter().flat_map(|p| p.files.iter().cloned()));
         return Ok(());
@@ -456,7 +474,7 @@ fn blind_proofs(
         match owner.filter(|_| unseen) {
             Some(p) => {
                 // To say once what to do is enough.
-                let hint = if out.open.iter().any(|(name, _)| name == p.piece) {
+                let hint = if out.open.iter().any(|(name, t)| name == p.piece && t.contains("Prove a case")) {
                     String::new()
                 } else {
                     format!(". Prove a case that needs this line, or write `- unproven {place}: REASON`")
@@ -475,6 +493,71 @@ fn blind_proofs(
     Ok(())
 }
 
+/// The text where an input of a proof can be: the commands of a piece, the files that they name, and all tests.
+fn tests(root: &Path, puzzle: &Puzzle, piece: &str, code: &str) -> Result<Vec<String>> {
+    let basis = puzzle.pieces.get(piece).map(|p| &p.basis[..]).unwrap_or_default();
+    let mut all: Vec<String> = basis
+        .iter()
+        .filter_map(|b| if let Basis::Proof { command, .. } = b { Some(command.clone()) } else { None })
+        .collect();
+    let commands = all.join("\n");
+    for file in git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])? {
+        let test = (is_test(&file) || mentions(&commands, &file)) && !is_text(&file) && file != code;
+        if test && inside(root, &file).is_some() && !has_link(root, &file) {
+            all.extend(fs::read_to_string(root.join(&file)));
+        }
+    }
+    Ok(all)
+}
+
+/// Asks for inputs that often show a mistake, and that no proof is known to have tried.
+fn ask(
+    puzzle: &Puzzle,
+    fresh: &BTreeSet<String>,
+    asked: &[(&Sound, &str, usize, String)],
+    root: &Path,
+    out: &mut Found,
+) -> Result<()> {
+    for (p, file, line, what) in asked {
+        let place = format!("{file}:{line}");
+        if let Some((piece, why)) = excuse(puzzle, fresh, &place).or_else(|| excuse(puzzle, fresh, file)) {
+            out.excused += 1;
+            out.notes.push(format!("{place}: no proof is known to try {what}. {piece} says: {why}"));
+            continue;
+        }
+        let text = fs::read_to_string(root.join(file))?;
+        let code = text.lines().nth(line - 1).unwrap_or_default().trim();
+        let hint = if out.open.iter().any(|(name, _)| name == p.piece) {
+            String::new()
+        } else {
+            format!(
+                ". Add it to a proof and write `- tried {place}: \"INPUT\"`, with the input as the proof has it, or write \
+                 `- unproven {place}: REASON`"
+            )
+        };
+        out.spots += 1;
+        out.open.push((p.piece.clone(), format!("{place}: `{code}` is often wrong for {what}{hint}")));
+    }
+    Ok(())
+}
+
+/// What new pieces say in Basis about a line or file, as (piece, text), for `WORD FILE:LINE: TEXT`.
+fn said<'a>(
+    puzzle: &'a Puzzle,
+    fresh: &BTreeSet<String>,
+    word: &str,
+    place: &str,
+) -> Vec<(&'a str, &'a str)> {
+    let new = puzzle.live().filter(|p| fresh.contains(&p.name));
+    new.flat_map(|p| p.basis.iter().map(move |b| (p, b)))
+        .filter_map(|(p, b)| {
+            let Basis::Inference(text) = b else { return None };
+            let text = text.strip_prefix(word)?.trim_start().strip_prefix(place)?.strip_prefix(':')?.trim();
+            (!text.is_empty()).then_some((p.name.as_str(), text))
+        })
+        .collect()
+}
+
 /// Why no proof can notice a break of this line or file, as a new piece says it in Basis: `unproven FILE:LINE: REASON` or
 /// `unproven FILE: REASON`.
 pub(crate) fn excuse<'a>(
@@ -482,14 +565,9 @@ pub(crate) fn excuse<'a>(
     fresh: &BTreeSet<String>,
     place: &str,
 ) -> Option<(&'a str, &'a str)> {
-    let new = puzzle.live().filter(|p| fresh.contains(&p.name));
-    new.flat_map(|p| p.basis.iter().map(move |b| (p, b))).find_map(|(p, b)| {
-        let Basis::Inference(text) = b else { return None };
-        let why = text.strip_prefix("unproven ")?.trim_start().strip_prefix(place)?.strip_prefix(':')?.trim();
-        // A reason for one line is none for the file.
-        let line = why.split_once(':').is_some_and(|(n, _)| n.parse::<usize>().is_ok());
-        (!why.is_empty() && !line).then_some((p.name.as_str(), why))
-    })
+    // A reason for one line is none for the file.
+    let line = |why: &str| why.split_once(':').is_some_and(|(n, _)| n.parse::<usize>().is_ok());
+    said(puzzle, fresh, "unproven ", place).into_iter().find(|(_, why)| !line(why))
 }
 
 #[cfg(test)]
@@ -640,6 +718,42 @@ mod tests {
         let note = "a.py:2: no proof notices if `b = 7` becomes `b = 8`";
         assert!(a.notes.iter().any(|n| n == note), "{:?}", a.notes);
         assert_eq!(fs::read_to_string(root.join("a.py")).unwrap(), "a = 1 + 2\nb = 7\nc = 'x'\n");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_input_that_was_asked_for_must_be_in_a_proof() {
+        let root = private_dir("ask").unwrap();
+        let dir = root.join("p");
+        fs::create_dir_all(&dir).unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+        fs::write(root.join("datapuzz.json"), "{\"questions\": true}").unwrap();
+        fs::write(root.join("a.py"), "def f(a, b=[]):\n    return b + [a]\n").unwrap();
+        let look = |more: &str| {
+            let text = format!(
+                "---\nby: ann\nintent: finding\nconfidence: high\n---\nDone.\n## Must\n- own: d\n## Basis\n\
+                 - source a.py: \"def f(a, b=[]):\"\n- proof own: `{}`\n{more}\n",
+                python("a.f(7) == [7]")
+            );
+            fs::write(dir.join("fix.puzz.md"), text).unwrap();
+            let a = audit(&dir, Some(&root), &Rules { prove: true, ..Rules::default() }).unwrap();
+            (a.puzzle.problems.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>(), a.excused)
+        };
+        let (problems, _) = look("- because");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("a.py:1: `def f(a, b=[]):` is often wrong for two calls"),
+            "{problems:?}"
+        );
+        assert_eq!(look("- tried a.py:1: \"a.f(7)\""), (vec![], 0));
+        // Not in the proof, empty, and another line.
+        for no in ["- tried a.py:1: \"a.f(9)\"", "- tried a.py:1: \"\"", "- tried a.py:2: \"a.f(7)\""] {
+            assert_eq!(look(no).0.len(), 1, "{no}");
+        }
+        assert_eq!(look("- unproven a.py:1: b is never changed"), (vec![], 1));
+        // Only if the rules want it.
+        fs::remove_file(root.join("datapuzz.json")).unwrap();
+        assert_eq!(look("- because"), (vec![], 0));
         fs::remove_dir_all(&root).unwrap();
     }
 
