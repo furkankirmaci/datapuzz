@@ -38,7 +38,8 @@ quoted line really is in `src/cart.py`.
 ## What you get
 
 - **Proof instead of promises.** An agent lists what its change has to do, and gives each line a command that proves it.
-  `datapuzz check --prove` runs them. It rejects a proof that also passes without the code, and what nobody proved stays open.
+  `datapuzz check --prove` runs them. It rejects a proof that also passes without the code, and changed lines and files
+  that no proof looks at.
 - **Evidence that is checked.** A quote must be in the file it names. A claim can also name a test, which you can have run.
 - **Nothing on the side.** Changed files that no piece names, and text that Markdown hides, are reported.
 - **A record that lasts.** Objections stay visible. A chain of hashes shows if a piece was changed or removed.
@@ -298,7 +299,8 @@ The file name is the name of the piece: `puzzle/empty-cart.puzz.md` is `empty-ca
 | `source FILE: "exact words"` | Looks for the words in the file |
 | ``test: `COMMAND` `` | Runs it, if you allow it. It must succeed only if the claim holds |
 | ``bug-test: `COMMAND` `` | The same for a bug: it succeeds while the bug is there, and may fail once it is fixed |
-| ``proof NAME: `COMMAND` `` | Proves the line `NAME` under `## Must`. See [Prove that the work is right](docs/REFERENCE.md#prove-that-the-work-is-right) |
+| ``proof NAME: `COMMAND` `` | Proves the line `NAME` under `## Must`. See [Prove that a change is right](#prove-that-a-change-is-right) |
+| `unproven FILE:LINE: REASON` | Accepts that no proof looks at this line, and shows you the reason. Without `:LINE` it is about the file |
 | `assumption: TEXT` | Lists it in the report as not verified |
 | Anything else | Counts as reasoning |
 
@@ -372,8 +374,24 @@ List what the changed code has to do under `## Must`, and give each line a proof
 datapuzz check --strict --prove --container python:3.13-slim
 ```
 
-A proof counts only if it fails without the code. datapuzz also breaks the changed lines. If no
-proof notices that a line is gone or does the opposite, that is a mistake. Without `--container` the proofs run with your rights.
+A proof counts only if it fails without the code. datapuzz also removes changed lines and turns conditions around, in copies
+of the project. If no proof notices, that is a mistake. Here an agent also cut long carts and changed a setting, and proved
+neither:
+
+```console
+mistake  fix: src/cart.py:3: no proof notices if `if len(items) > 10:` does the opposite. Prove a case that needs this line, or write `- unproven src/cart.py:3: REASON`
+mistake  fix: src/cart.py:4: no proof notices if `items = items[:10]` is gone
+mistake  fix: shop.yaml is unproven: no piece with a proof quotes it. Correct that, or write `- unproven shop.yaml: REASON`
+2 of 2 requirements proven, 2 possible weak spots
+```
+
+- **Where no proof is possible,** the agent writes the reason under `## Basis`. The last line counts these, as in
+  `1 excused without proof`. Any reason is accepted, so read them.
+- **Every changed file needs a proof,** except tests, lock files and plain text.
+- **Keep proofs short.** One that takes longer than 10 seconds cannot be looked at closely, and after 5 minutes it is
+  stopped. Set another limit with `timeout` in the [rules](docs/REFERENCE.md#rules).
+- **Without `--container`** the proofs run with your rights.
+
 [More about proofs](docs/REFERENCE.md#prove-that-the-work-is-right)
 
 ### Sign pieces
@@ -508,8 +526,9 @@ Then [open an issue](https://github.com/furkankirmaci/datapuzz/issues/new) and t
 - A quote proves that the text exists, and a passing test proves only what it tests. Neither proves that a
   conclusion is right.
 - `--prove` shows that the code does what the lines under `## Must` say, in the cases that the proofs try. It cannot show
-  that the list is whole, or that code without a line is right. Write the lines of an important task yourself: agents
-  cannot change those of somebody else.
+  that the list is whole. Write the lines of an important task yourself: agents cannot change those of somebody else.
+- `--prove` tries at most 32 changed lines, for half a minute, and says if there were more. For a statement over several
+  lines or a `while` it only gives notes.
 - Without signatures, the author is whatever `by` says. A signature proves which key was used. If agents can read each
   other's keys or change the signers file, it proves nothing.
 - `datapuzz run` closes the project folder as a hidden channel, not the rest of the computer. An agent that may write
