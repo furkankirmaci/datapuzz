@@ -49,6 +49,8 @@ pub struct Audit {
     pub skipped: Notes,
     /// Tests that also pass in the revision before the change.
     pub weak: Notes,
+    /// Tests of bugs that no longer succeed, because the bug is gone.
+    pub fixed: Notes,
     pub signatures: bool,
     /// What a person should know, although it is not wrong.
     pub notes: Vec<String>,
@@ -67,7 +69,10 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
     let base = root.unwrap_or(Path::new("."));
     // With a revision, the rules are those from before the change. So nobody can loosen them for it.
     let since = rules.since.as_deref();
+    let first = since == Some("HEAD") && no_commits(base)?;
     let policy = match since {
+        // Nothing to compare with, and nobody could have loosened anything.
+        Some(_) if first => Policy::load(base)?,
         Some(since) => {
             let old = old_file(base, since, policy::FILE)?;
             let now = fs::read_to_string(base.join(policy::FILE)).unwrap_or_default();
@@ -82,8 +87,8 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
     let own_signers = match (&rules.signers, &policy.signers) {
         (None, Some(file)) => {
             let text = match since {
-                Some(since) => old_file(base, since, file)?,
-                None => fs::read_to_string(base.join(file)).ok(),
+                Some(since) if !first => old_file(base, since, file)?,
+                _ => fs::read_to_string(base.join(file)).ok(),
             };
             Some(Signers::parse(&text.with_context(|| format!("cannot read the signers file {file}"))?)?)
         }
@@ -96,12 +101,16 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         out.notes.extend(notes);
         out.strict = true;
     }
-    let mut tests: Notes = Vec::new();
+    let (mut tests, mut of_bugs): (Notes, BTreeSet<(String, String)>) = Default::default();
     for p in out.puzzle.live() {
-        tests.extend(p.basis.iter().filter_map(|b| match b {
-            Basis::Test(command) => Some((p.name.clone(), command.clone())),
-            _ => None,
-        }));
+        for b in &p.basis {
+            if let Basis::Test(command) | Basis::BugTest(command) = b {
+                tests.push((p.name.clone(), command.clone()));
+                if matches!(b, Basis::BugTest(_)) {
+                    of_bugs.insert((p.name.clone(), command.clone()));
+                }
+            }
+        }
     }
     let (tests, skipped): (Notes, Notes) = tests
         .into_iter()
@@ -117,15 +126,38 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
     }
     let mut good = out.passed.clone();
     if let Some(before) = &rules.before {
-        let weak = still_passing(&out.passed, base, before, &policy)?;
+        let weak = passing_in(&out.passed, base, before, &policy, true)?;
         good.retain(|c| !weak.contains(c));
         out.weak = tests.iter().filter(|(_, c)| weak.contains(c)).cloned().collect();
     }
+    // The test of a bug fails once the bug is gone. Then it must have succeeded before the change.
+    let gone: Notes =
+        tests.iter().filter(|t| of_bugs.contains(t) && failed.contains_key(&t.1)).cloned().collect();
+    if !gone.is_empty() {
+        let revision = rules.before.as_deref().or(since).unwrap_or("HEAD");
+        let commands = gone.iter().map(|(_, c)| c.clone()).collect();
+        let (shown, why) = match passing_in(&commands, base, revision, &policy, false) {
+            Ok(shown) => (shown, format!("nor in {revision}, so it does not show a bug")),
+            Err(e) => (BTreeSet::new(), format!("and {revision} cannot be looked at: {e}")),
+        };
+        for (name, command) in gone {
+            // A piece that was there already was checked when it was new.
+            if shown.contains(&command) || is_from(dir, base, revision, &name) {
+                out.fixed.push((name, command));
+            } else {
+                let now = &failed[&command];
+                let problem = format!("the bug-test `{command}` does not succeed now ({now}), {why}");
+                out.puzzle.problems.push((name, problem));
+            }
+        }
+    }
     if rules.tested {
-        let bad = untested(&out.puzzle, &|c| good.contains(c));
+        let bad = untested(&out.puzzle, &|name, command| {
+            good.contains(command) || out.fixed.iter().any(|(n, c)| n == name && c == command)
+        });
         out.puzzle.problems.extend(bad);
     }
-    for (name, command) in &tests {
+    for (name, command) in tests.iter().filter(|t| !of_bugs.contains(t)) {
         if let Some(problem) = failed.get(command) {
             out.puzzle.problems.push((name.clone(), format!("the test `{command}` failed: {problem}")));
         }
@@ -153,22 +185,33 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
     Ok(out)
 }
 
-/// The tests that also pass in an older revision, and so do not show what changed. Files that a
-/// command names are taken from now, because the test itself is often new.
-fn still_passing(
+/// Whether the piece was there in this git revision already.
+fn is_from(dir: &Path, root: &Path, revision: &str, piece: &str) -> bool {
+    let file = format!("{piece}{EXTENSION}");
+    let old = match place(dir, root) {
+        Some(place) => old_file(root, revision, &place.join(file).to_string_lossy().replace('\\', "/")),
+        None => old_file(dir, revision, &file),
+    };
+    old.is_ok_and(|old| old.is_some())
+}
+
+/// The tests that pass in an older revision. Files that a command names and that were not there are taken from
+/// now, because the test itself is often new. With `newest`, all files that it names are.
+fn passing_in(
     commands: &BTreeSet<String>,
     root: &Path,
     revision: &str,
     policy: &Policy,
+    newest: bool,
 ) -> Result<BTreeSet<String>> {
     let commit =
         git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{revision}^{{commit}}")])?;
     let commit = commit.first().context("no such revision")?.trim().to_string();
     let prefix = git(root, &["rev-parse", "--show-prefix"])?;
     let prefix = prefix.first().map(|p| p.trim().to_string()).unwrap_or_default();
-    let mut weak = BTreeSet::new();
-    for (i, command) in commands.iter().enumerate() {
-        let old = std::env::temp_dir().join(format!("datapuzz-old-{}-{i}", std::process::id()));
+    let mut passing = BTreeSet::new();
+    for command in commands {
+        let old = private_dir("old")?;
         let path = old.to_string_lossy().into_owned();
         git(root, &["worktree", "add", "-q", "--detach", &path, &commit])?;
         let base = old.join(&prefix);
@@ -177,18 +220,19 @@ fn still_passing(
             .filter(|w| {
                 !w.is_empty() && !w.contains("..") && Path::new(w).is_relative() && root.join(w).is_file()
             })
+            .filter(|w| newest || !base.join(w).exists())
             .try_for_each(|w| {
                 let to = base.join(w);
                 fs::create_dir_all(to.parent().unwrap_or(&base))?;
                 fs::copy(root.join(w), to).map(drop)
             });
         if copied.is_ok() && run(command, &base, policy).is_none() {
-            weak.insert(command.clone());
+            passing.insert(command.clone());
         }
         git(root, &["worktree", "remove", "--force", &path])?;
         copied?;
     }
-    Ok(weak)
+    Ok(passing)
 }
 
 /// The command in `cmd` on Windows, and in `sh` elsewhere.
@@ -269,12 +313,14 @@ pub(crate) fn is_private_key(path: &Path) -> bool {
 
 /// Claims that no passing test backs. A finding or objection needs a test of its own. A decision or
 /// result can also rest on claims that all have one.
-pub fn untested(puzzle: &Puzzle, passed: &dyn Fn(&str) -> bool) -> Notes {
+/// `passed` takes the name of a piece and a command that it names.
+pub fn untested(puzzle: &Puzzle, passed: &dyn Fn(&str, &str) -> bool) -> Notes {
     let mut good: BTreeSet<&str> = BTreeSet::new();
     loop {
         let before = good.len();
         for p in puzzle.pieces.values().filter(|p| p.intent.is_claim()) {
-            let own = p.basis.iter().any(|b| matches!(b, Basis::Test(c) if passed(c)));
+            let shows = |b: &Basis| matches!(b, Basis::Test(c) | Basis::BugTest(c) if passed(&p.name, c));
+            let own = p.basis.iter().any(shows);
             let mut under = p
                 .targets(Rel::BasedOn)
                 .filter(|t| puzzle.pieces.get(*t).is_some_and(|t| t.intent.is_claim()))
@@ -298,11 +344,18 @@ pub(crate) struct Said {
     all: String,
     /// Without what they quote.
     own: String,
+    /// What tasks say. They ask for a change, and do not tell that it was made.
+    asked: String,
 }
 
 impl Said {
-    pub fn add(&mut self, text: &str) {
-        let own = Piece::parse("x", text).map_or_else(|_| text.to_string(), |p| p.statements());
+    pub fn add(&mut self, name: &str, text: &str) {
+        let piece = Piece::parse(name, text);
+        if piece.as_ref().is_ok_and(|p| p.intent == Intent::Task && !is_setup(p)) {
+            self.asked += &format!("{text}\n");
+            return;
+        }
+        let own = piece.map_or_else(|_| text.to_string(), |p| p.statements());
         self.all += &format!("{text}\n");
         self.own += &format!("{own}\n");
     }
@@ -311,6 +364,17 @@ impl Said {
     /// of a tool. If a file was there before, readers must be told that it changed.
     pub fn names(&self, path: &str, is_new: bool) -> bool {
         mentions(if is_new { &self.all } else { &self.own }, path.trim_end_matches('/'))
+    }
+
+    /// Why it does not count that a piece has the path, if one has it.
+    pub fn hint(&self, path: &str) -> &'static str {
+        if self.names(path, true) {
+            ". To quote it is not enough: say what changed"
+        } else if mentions(&self.asked, path.trim_end_matches('/')) {
+            ". A task only asks for a change: say in another piece what changed"
+        } else {
+            ""
+        }
     }
 }
 
@@ -337,6 +401,12 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>> {
     }
     let text = String::from_utf8_lossy(&out.stdout);
     Ok(text.split('\0').filter(|s| !s.is_empty()).map(Into::into).collect())
+}
+
+/// Whether the repository has no commit at all, on any branch. An empty new branch does not count, or an agent
+/// could get rid of everything that its work is compared with.
+fn no_commits(root: &Path) -> Result<bool> {
+    Ok(git(root, &["rev-list", "--all", "-n", "1"])?.concat().trim().is_empty())
 }
 
 /// The commits that are being merged into the last commit, if that is what `since` names.
@@ -390,6 +460,11 @@ pub fn changes(
     in_run: bool,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let (mut out, mut notes, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
+    // Before the first commit, everything is compared with an empty folder.
+    let first = since == "HEAD" && no_commits(root)?;
+    let empty =
+        if first { git(root, &["hash-object", "-t", "tree", "--stdin"])?.concat() } else { String::new() };
+    let since = if first { empty.trim() } else { since };
     let place = place(dir, root);
     // Behind a link, git would look for the old record in another place, and find nothing to compare.
     let mut above = place.iter().flat_map(|p| p.ancestors()).filter(|p| !p.as_os_str().is_empty());
@@ -474,15 +549,15 @@ pub fn changes(
     let mut authors = Vec::new();
     for path in paths.iter().filter(|p| p.ends_with(EXTENSION)) {
         let text = fs::read_to_string(root.join(path)).unwrap_or_default();
-        said.add(&text);
+        let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+        let name = name.trim_end_matches(EXTENSION);
+        said.add(name, &text);
         // Signatures are checked only in the puzzle folder, so nobody else can speak for an author.
         let full = root.join(path);
         let here = full.parent().and_then(|p| fs::canonicalize(p).ok()).is_some_and(|p| p == dir);
-        let name = full.file_name().unwrap_or_default().to_string_lossy();
-        if let Some(Ok(piece)) = name.strip_suffix(EXTENSION).filter(|_| here).map(|n| Piece::parse(n, &text))
-        {
+        if let Some(Ok(piece)) = here.then(|| Piece::parse(name, &text)) {
             let mut own = Said::default();
-            own.add(&text);
+            own.add(name, &text);
             authors.push((piece, own));
         }
     }
@@ -513,11 +588,11 @@ pub fn changes(
         }
         if policy.ignores(&path) {
             skipped.push(path);
+        } else if first {
+            // What was in the folder before anybody used datapuzz cannot be told from new work.
         } else if !said.names(&path, !known.contains(&path)) {
             let what = if path.ends_with('/') { "folder" } else { "file" };
-            let only =
-                if said.names(&path, true) { ". To quote it is not enough: say what changed" } else { "" };
-            out.push(format!("{path}: no new piece names this new or changed {what}{only}"));
+            out.push(format!("{path}: no new piece names this new or changed {what}{}", said.hint(&path)));
         } else if policy.agents.is_some() && path != policy::FILE {
             // The rules themselves stay a note. Otherwise a person who is not in them could never be added.
             let is_new = !known.contains(&path);
@@ -533,6 +608,11 @@ pub fn changes(
                 out.push(format!("{path}: {why}"));
             }
         }
+    }
+    if first {
+        notes.push(
+            "there is no commit yet, so nothing tells which files are new. They are not checked".into(),
+        );
     }
     if !skipped.is_empty() {
         notes.push(format!("not checked, because the policy ignores them: {}", skipped.join(", ")));
@@ -608,6 +688,109 @@ mod tests {
         assert!(audit(&dir, Some(&root), &rules).is_err());
         assert_eq!(audit(&dir, Some(&root), &Rules::default()).unwrap().skipped.len(), 4);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_test_of_a_bug_may_fail_once_it_is_fixed() {
+        let root = std::env::temp_dir().join(format!("datapuzz-bugs-{}", std::process::id()));
+        let dir = root.join("p");
+        fs::create_dir_all(&dir).unwrap();
+        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+        let commit = || {
+            git(&root, &["add", "."]).unwrap();
+            git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
+        };
+        let find = if cfg!(windows) { "findstr" } else { "grep -q" };
+        let (bug, never) = (format!("{find} bad a.txt"), format!("{find} nothing a.txt"));
+        let piece = |name: &str, kind: &str, command: &str| {
+            let head = "---\nby: a\nintent: finding\nconfidence: low\n---\nI changed a.txt.\n## Basis\n";
+            write(&format!("p/{name}.puzz.md"), &format!("{head}- {kind}: `{command}`\n"));
+        };
+        let look = |before: Option<&str>| {
+            let run = vec![bug.clone(), never.clone()];
+            let rules = Rules { run, tested: true, before: before.map(Into::into), ..Rules::default() };
+            let a = audit(&dir, Some(&root), &rules).unwrap();
+            let names = |list: &Notes| list.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join(" ");
+            (names(&a.puzzle.problems), names(&a.fixed), names(&a.weak))
+        };
+        let is = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        write("a.txt", "bad");
+        piece("bug", "bug-test", &bug);
+        // Without git there is nothing to compare, but a bug that is still there needs nothing.
+        assert_eq!(look(None), is("", "", ""));
+        git(&root, &["init", "-q"]).unwrap();
+        fs::remove_file(dir.join("bug.puzz.md")).unwrap();
+        commit();
+        piece("bug", "bug-test", &bug);
+        assert_eq!(look(None), is("", "", ""));
+        // It is there before and after, so this shows nothing about a change.
+        assert_eq!(look(Some("HEAD")), is("bug", "", "bug"));
+
+        // The command names the changed file. It must be looked at as it was.
+        write("a.txt", "good");
+        assert_eq!(look(None), is("", "bug", ""));
+        assert_eq!(look(Some("HEAD")), is("", "bug", ""));
+        piece("wrong", "bug-test", &never);
+        piece("plain", "test", &bug);
+        let (problems, fixed, _) = look(None);
+        assert_eq!(fixed, "bug");
+        assert!(problems.contains("wrong") && problems.contains("plain"), "{problems}");
+        for name in ["wrong", "plain"] {
+            fs::remove_file(dir.join(format!("{name}.puzz.md"))).unwrap();
+        }
+        // Later the bug is in no revision that is looked at. The piece stays right.
+        commit();
+        assert_eq!(look(None), is("", "bug", ""));
+        // A new piece cannot hide behind the command of an old one.
+        piece("late", "bug-test", &bug);
+        let (problems, fixed, _) = look(None);
+        assert_eq!((problems.split(' ').all(|n| n == "late"), fixed.as_str()), (true, "bug"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_first_commit_has_nothing_to_explain() {
+        let root = std::env::temp_dir().join(format!("datapuzz-first-{}", std::process::id()));
+        let dir = root.join("puzzle");
+        fs::create_dir_all(&root).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+        let run = |args: &[&str]| git(&root, &[&who[..], args].concat());
+        run(&["init", "-q"]).unwrap();
+        fs::write(root.join("old.txt"), "1").unwrap();
+        fs::write(root.join("datapuzz.json"), r#"{"agents": {"ann": []}}"#).unwrap();
+        crate::enforce::enforce(&root, "puzzle").unwrap();
+        let rules = Rules { since: Some("HEAD".into()), ..Rules::default() };
+        let look = || audit(&dir, Some(&root), &rules).map(|a| (a.unseen, a.notes));
+        let (unseen, notes) = look().unwrap();
+        assert_eq!(unseen, [""; 0]);
+        assert!(notes.iter().any(|n| n.contains("no commit yet")), "{notes:?}");
+        // What a piece hides is still found.
+        let piece = dir.join("a.puzz.md");
+        fs::write(&piece, "---\nby: ann\nintent: question\n---\n<!-- psst -->\n## Needs\n- a: b\n").unwrap();
+        assert_eq!(look().unwrap().0.len(), 1);
+        fs::remove_file(&piece).unwrap();
+        run(&["add", "."]).unwrap();
+        run(&["commit", "-qm", "x", "--no-verify"]).unwrap();
+        fs::write(root.join("new.txt"), "1").unwrap();
+        assert_eq!(look().unwrap().0.len(), 1);
+        // Nobody gets back to the start with an empty branch.
+        run(&["switch", "-q", "--orphan", "empty"]).unwrap();
+        crate::enforce::enforce(&root, "puzzle").unwrap();
+        assert!(look().is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_task_does_not_explain_a_change() {
+        let piece =
+            |intent: &str| format!("---\nby: a\nintent: {intent}\n---\nChange a.txt.\n## Needs\n- a: b\n");
+        let mut said = Said::default();
+        said.add("goal", &piece("task"));
+        assert!(!said.names("a.txt", false) && !said.names("a.txt", true));
+        assert!(said.hint("a.txt").contains("only asks") && said.hint("b.txt").is_empty());
+        said.add("b", &piece("question"));
+        assert!(said.names("a.txt", false));
     }
 
     #[test]
@@ -836,7 +1019,7 @@ mod tests {
         ];
         let files = files.into_iter().map(|(n, t)| (n.to_string(), t)).collect();
         let puzzle = Puzzle::from_files(files, |_| None);
-        let open = untested(&puzzle, &|c| c == "good");
+        let open = untested(&puzzle, &|_, c| c == "good");
         assert_eq!(open.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["b", "end-b"]);
     }
 

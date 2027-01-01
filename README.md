@@ -113,7 +113,7 @@ Checkout sometimes returns HTTP 500. Find out why, and fix it.
 $ datapuzz check
 missing  anyone must answer goal.cause: what makes it fail?
 missing  anyone must answer goal.fix: what should change?
-missing  lead must write a result
+missing  lead must write a result for goal
 0 quotes found in their files
 ```
 
@@ -176,6 +176,7 @@ mistake  empty-cart: 'src/cart.py' does not contain: return total / len(items)
 | `missing` | An open question, an unsettled objection, or no result yet | Give it to an agent. The exit code stays 0 |
 | `not run` | A piece names a test that nobody allowed | Read the command, then allow it with `--run` |
 | `unseen` | With `--strict`: hidden text, or a changed file that no piece explains, or only pieces of agents that may not change it | Have it named in a piece, or remove it. The exit code is 1 |
+| `fixed` | The test of a bug no longer succeeds, because the bug is gone | |
 | `note` | Good to know, such as a changed file with instructions for agents | Look at it |
 | `complete` | Nothing is missing | |
 
@@ -221,7 +222,8 @@ We keep 0. The checkout only adds this value up.
 
 ### 6. Finish, read the report and commit
 
-Whoever wrote the goal ends the work with a `result`, or with a `review` that agrees with the result of another:
+Whoever wrote the goal ends the work with a `result`, or with a `review` that agrees with the result of another. Its
+links must lead to the goal, here through `empty-cart`. So an old result does not end a new goal:
 
 ```markdown
 ---
@@ -291,6 +293,7 @@ The file name is the name of the piece: `puzzle/empty-cart.puzz.md` is `empty-ca
 |---|---|
 | `source FILE: "exact words"` | Looks for the words in the file |
 | ``test: `COMMAND` `` | Runs it, if you allow it. It must succeed only if the claim holds |
+| ``bug-test: `COMMAND` `` | The same for a bug: it succeeds while the bug is there, and may fail once it is fixed |
 | `assumption: TEXT` | Lists it in the report as not verified |
 | Anything else | Counts as reasoning |
 
@@ -305,6 +308,7 @@ The file name is the name of the piece: `puzzle/empty-cart.puzz.md` is `empty-ca
 | do the same for all commits of a branch | `datapuzz check --strict --since "$(git merge-base origin/main HEAD)"` |
 | wait up to 5 minutes until nothing is missing | `datapuzz check --wait 300` |
 | require a passed test for every claim | `datapuzz check --tested --tests` |
+| fail if anything is still missing, or a test was not run | `datapuzz check --strict --complete` |
 | use the pieces in a program | `datapuzz export` |
 
 All commands use the folder `puzzle`. For another one, add its name: `datapuzz check notes`.
@@ -416,7 +420,8 @@ jobs:
 
 A pull request then fails if a changed file is named in no new piece, or if a piece has mistakes. The report for people
 is on the summary page of the run. Make the check required for the main branch, so that nobody can go around it, and let
-a person approve changes in `.github/`. [action.yml](action.yml) lists the other inputs, such as `tests`.
+a person approve changes in `.github/`. [action.yml](action.yml) lists the other inputs, such as `tests`, or `complete`
+to fail also if a goal has no result or an objection is open.
 
 With the tag of a release, as above, the action downloads the program and compares it with the checksum of the release.
 With a commit or a branch in its place it builds the program from that source, which takes longer.
@@ -436,7 +441,7 @@ There is an image that needs no root, with examples for each. See
 ## Examples
 
 - [examples/checkout-bug](examples/checkout-bug) is a real run: three AI agents found the cause of an error by writing
-  pieces, with only the guide and their file tools.
+  pieces, with only the guide and their file tools. Its README says how to go on from there in a copy.
 - [datapuzz-demo](https://github.com/furkankirmaci/datapuzz-demo) is a small project with the hooks and the GitHub action.
   In its [pull request](https://github.com/furkankirmaci/datapuzz-demo/pull/1) the check failed for the first commit,
   which changed a file without a piece, and passed when the piece was there.
@@ -469,7 +474,7 @@ Then [open an issue](https://github.com/furkankirmaci/datapuzz/issues/new) and t
   agent that knows how `run` works could hide that.
 - The rules for `agents` limit what an agent changes, not what it reads. In `check --strict` they rest on `by`, so
   without signatures an agent can get around them with the name of another.
-- A file counts as explained if a new piece names it. Whether the piece says anything useful, only a reader can tell.
+- A file counts as explained if a new piece other than a `task` names it. Whether the piece says anything useful, only a reader can tell.
 - `--strict` only reports. It does not look at files that git ignores, or at commit messages.
 - Nothing here notices a message hidden in ordinary words, in the address of a link, in a picture or in the kind and
   number of spaces.

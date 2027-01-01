@@ -47,10 +47,12 @@ pub enum Gap<'a> {
     Unreviewed {
         piece: &'a Piece,
     },
-    /// The author of a task has not written a result, and has not agreed with one.
+    /// The author of a task has not written a result for it, and has not agreed with one. `others` are results
+    /// for it that the author could agree with, and `loose` those of the author that belong to no task.
     NoResult {
-        lead: Option<&'a str>,
+        task: Option<&'a Piece>,
         others: Vec<&'a str>,
+        loose: Vec<&'a str>,
     },
 }
 
@@ -84,9 +86,18 @@ impl fmt::Display for Gap<'_> {
             Gap::Unreviewed { piece } => {
                 write!(f, "anyone but {} must review {}: agree, object or build on it", piece.by, piece.name)
             }
-            Gap::NoResult { lead, others } => {
-                write!(f, "{} must write a result", lead.unwrap_or("the lead"))?;
-                if others.is_empty() { Ok(()) } else { write!(f, ", or agree with {}", others.join(" or ")) }
+            Gap::NoResult { task, others, loose } => {
+                match task {
+                    Some(task) => write!(f, "{} must write a result for {}", task.by, task.name)?,
+                    None => write!(f, "the lead must write a result")?,
+                }
+                if !others.is_empty() {
+                    write!(f, ", or agree with {}", others.join(" or "))?;
+                }
+                if !loose.is_empty() {
+                    write!(f, ". No link leads from {} to a task", loose.join(" or "))?;
+                }
+                Ok(())
             }
         }
     }
@@ -341,24 +352,53 @@ impl Puzzle {
         })
     }
 
-    /// Who gave the work, and so says when it is done: the authors of the tasks that come from no other piece.
-    /// Each writes a result, or agrees with one. `datapuzz init` also leaves a task, which never ends.
+    /// The pieces that `piece` leads to through its links, also through several. Of a replaced piece, the newest
+    /// version counts too.
+    fn behind<'a>(&'a self, piece: &'a Piece) -> BTreeSet<&'a str> {
+        let (mut seen, mut open) = (BTreeSet::new(), vec![piece]);
+        while let Some(piece) = open.pop() {
+            for name in piece.links.iter().flat_map(|l| [l.to.as_str(), self.newest(&l.to)]) {
+                if seen.insert(name) {
+                    open.extend(self.pieces.get(name));
+                }
+            }
+        }
+        seen
+    }
+
+    /// Whoever gave the work says when it is done: the author of each task that comes from no other piece writes a
+    /// result for it, or agrees with one. An old result does not end a new task, so its links must lead to the task.
+    /// Without any such link it still counts if its author gave only one task, as there is no doubt then.
+    /// `datapuzz init` also leaves a task, which never ends.
     fn no_result(&self) -> Vec<Gap<'_>> {
         let results: Vec<&Piece> = self.live().filter(|p| p.intent == Intent::Result).collect();
-        let tasks =
-            self.live().filter(|p| p.intent == Intent::Task && p.links.is_empty() && p.by != "datapuzz");
-        let leads: BTreeSet<&str> = tasks.map(|p| p.by.as_str()).collect();
-        if leads.is_empty() && results.is_empty() {
-            return vec![Gap::NoResult { lead: None, others: vec![] }];
+        let is_task = |p: &&Piece| p.intent == Intent::Task && p.links.is_empty() && p.by != "datapuzz";
+        let tasks: Vec<&Piece> = self.live().filter(is_task).collect();
+        if tasks.is_empty() && results.is_empty() {
+            return vec![Gap::NoResult { task: None, others: vec![], loose: vec![] }];
         }
-        let done = |lead: &str| {
-            let agreed =
-                |r: &Piece| self.live().any(|p| p.by == lead && p.targets(Rel::Agrees).any(|t| t == r.name));
-            results.iter().any(|r| r.by == lead || agreed(r))
-        };
-        let others: Vec<&str> = results.iter().map(|r| r.name.as_str()).collect();
-        let open = leads.into_iter().filter(|lead| !done(lead));
-        open.map(|lead| Gap::NoResult { lead: Some(lead), others: others.clone() }).collect()
+        let behind: Vec<BTreeSet<&str>> = results.iter().map(|r| self.behind(r)).collect();
+        let results = || results.iter().copied().zip(&behind);
+        let is_loose = |behind: &BTreeSet<&str>| !tasks.iter().any(|t| behind.contains(t.name.as_str()));
+        let mut out = Vec::new();
+        for task in &tasks {
+            let only = tasks.iter().filter(|t| t.by == task.by).count() == 1;
+            let fits = |b: &BTreeSet<&str>| b.contains(task.name.as_str()) || (only && is_loose(b));
+            let agreed = |r: &Piece| {
+                self.live().any(|p| p.by == task.by && p.targets(Rel::Agrees).any(|t| t == r.name))
+            };
+            if results().any(|(r, b)| fits(b) && (r.by == task.by || agreed(r))) {
+                continue;
+            }
+            let others = results().filter(|(_, b)| fits(b)).map(|(r, _)| r.name.as_str()).collect();
+            let loose = results().filter(|(r, b)| r.by == task.by && is_loose(b));
+            out.push(Gap::NoResult {
+                task: Some(task),
+                others,
+                loose: loose.map(|(r, _)| r.name.as_str()).collect(),
+            });
+        }
+        out
     }
 
     /// What is still missing. With `review`, also the claims that no other agent has looked at.
@@ -456,6 +496,7 @@ impl Puzzle {
                         json!({"kind": if *tool { "tool" } else { "source" }, "file": file, "quote": quote})
                     }
                     Basis::Test(command) => json!({"kind": "test", "command": command}),
+                    Basis::BugTest(command) => json!({"kind": "bug_test", "command": command}),
                     Basis::Inference(text) => json!({"kind": "inference", "text": text}),
                     Basis::Assumption(text) => json!({"kind": "assumption", "text": text}),
                 })
@@ -549,21 +590,54 @@ mod tests {
             assert_eq!(p.problems, []);
             p.gaps(false).iter().map(ToString::to_string).collect::<Vec<_>>()
         };
-        assert_eq!(open(&[("goal", &task)]), ["ann must write a result"]);
+        assert_eq!(open(&[("goal", &task)]), ["ann must write a result for goal"]);
         assert_eq!(
             open(&[("goal", &task), ("r", &result("bob"))]),
-            ["ann must write a result, or agree with r"]
+            ["ann must write a result for goal, or agree with r"]
         );
         // The task from `datapuzz init` waits for nobody.
         let setup = piece("by: datapuzz\nintent: task");
-        assert_eq!(open(&[("setup", &setup), ("goal", &task)]), ["ann must write a result"]);
+        assert_eq!(open(&[("setup", &setup), ("goal", &task)]), ["ann must write a result for goal"]);
         assert_eq!(open(&[("setup", &setup), ("goal", &task), ("r", &result("ann"))]), [""; 0]);
         // A task of one's own does not help.
         let own = piece("by: bob\nintent: task");
-        assert_eq!(open(&[("goal", &task), ("own", &own), ("r", &result("bob"))]).len(), 1);
+        assert_eq!(
+            open(&[("goal", &task), ("own", &own), ("r", &result("bob"))]),
+            ["ann must write a result for goal, or agree with r", "bob must write a result for own"]
+        );
         assert_eq!(open(&[("goal", &task), ("r", &result("bob")), ("v", &agree("eve"))]).len(), 1);
         assert_eq!(open(&[("goal", &task), ("r", &result("bob")), ("v", &agree("ann"))]), [""; 0]);
         assert_eq!(open(&[("goal", &task), ("r", &result("ann"))]), [""; 0]);
+    }
+
+    #[test]
+    fn a_result_ends_only_its_own_task() {
+        let task = piece("by: ann\nintent: task");
+        let asks = "---\nby: ann\nintent: task\n---\n## Needs\n- why: x?\n";
+        let result = |links: &str| piece(&format!("by: ann\nintent: result\nconfidence: low\n{links}"));
+        let quote = "---\nby: ann\nintent: result\nconfidence: low\n---\n## Basis\n- source log: \"big\"\n";
+        let open = |files: &[(&str, &str)]| {
+            let p = puzzle(files);
+            assert_eq!(p.problems, []);
+            p.gaps(false).iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let first = result("based_on: one");
+        assert_eq!(open(&[("one", &task), ("r1", &first)]), [""; 0]);
+        // The result of the first task is there already when the second one comes.
+        let second = [("one", task.as_str()), ("two", asks), ("r1", &first)];
+        assert_eq!(open(&second), ["anyone must answer two.why: x?", "ann must write a result for two"]);
+        // The links can lead there through other pieces, also replaced ones.
+        let found = piece("by: bob\nintent: finding\nconfidence: low\nanswers: two.why");
+        let newer = piece("by: bob\nintent: finding\nconfidence: low\nanswers: two.why\nreplaces: f1");
+        let r2 = result("based_on: f2");
+        let all = [&second[..], &[("f1", &found), ("f2", &newer), ("r2", &r2)]].concat();
+        assert_eq!(open(&all), [""; 0]);
+        // Without a link it counts only if there is no doubt which task is meant.
+        assert_eq!(open(&[("one", &task), ("r", quote)]), [""; 0]);
+        let end = "ann must write a result for two. No link leads from r to a task";
+        assert_eq!(open(&[("one", &task), ("two", &task), ("r1", &first), ("r", quote)]), [end]);
+        let both = result("based_on: one, two");
+        assert_eq!(open(&[("one", &task), ("two", &task), ("r", &both)]), [""; 0]);
     }
 
     #[test]

@@ -61,6 +61,8 @@ pub enum Basis {
     },
     /// A command that succeeds if the claim holds.
     Test(String),
+    /// A command that succeeds while a bug is there, and so no longer does once it is fixed.
+    BugTest(String),
     Inference(String),
     Assumption(String),
 }
@@ -70,6 +72,7 @@ impl fmt::Display for Basis {
         match self {
             Basis::Quote { file, quote, .. } => write!(f, "{file}: \"{quote}\""),
             Basis::Test(command) => write!(f, "test: `{command}`"),
+            Basis::BugTest(command) => write!(f, "bug-test: `{command}`"),
             Basis::Inference(text) => f.write_str(text),
             Basis::Assumption(text) => write!(f, "assumption: {text}"),
         }
@@ -199,16 +202,20 @@ fn parse_basis(item: &str) -> Result<Basis, String> {
     if word == "source" {
         return Err(format!("basis '{item}' must look like: source FILE: \"exact quote\""));
     }
-    if let Some(text) = item.strip_prefix("test:").map(str::trim) {
+    for kind in ["test", "bug-test"] {
+        let text = item.strip_prefix(kind).and_then(|t| t.strip_prefix(':')).map(str::trim);
         // It would be taken for a sentence, and nobody would notice that the test never runs.
-        if text.starts_with('`') && unquote(text).is_none() {
-            return Err(format!("'{item}': put the whole command on one line, as in test: `COMMAND`"));
+        if text.is_some_and(|t| t.starts_with('`') && unquote(t).is_none()) {
+            return Err(format!("'{item}': put the whole command on one line, as in {kind}: `COMMAND`"));
         }
     }
     Ok(match item.split_once(':') {
         // Without quotation marks it is a sentence about a test.
         Some(("test", text)) if unquote(text).is_some() => {
             Basis::Test(unquote(text).unwrap_or_default().into())
+        }
+        Some(("bug-test", text)) if unquote(text).is_some() => {
+            Basis::BugTest(unquote(text).unwrap_or_default().into())
         }
         Some(("assumption", text)) => Basis::Assumption(text.trim().into()),
         Some(("inference", text)) => Basis::Inference(text.trim().into()),
@@ -501,9 +508,9 @@ impl Piece {
                 need(self.links_with(Rel::Agrees), "a review needs 'agrees'. To disagree, write an objection")
             }
             Intent::Decision | Intent::Result => {
-                let shown = self.basis.iter().any(|b| matches!(b, Basis::Quote { .. } | Basis::Test(_)));
+                let shown = |b: &Basis| matches!(b, Basis::Quote { .. } | Basis::Test(_) | Basis::BugTest(_));
                 need(
-                    shown || self.links_with(Rel::BasedOn),
+                    self.basis.iter().any(shown) || self.links_with(Rel::BasedOn),
                     "a decision or result needs 'based_on', or a quote or test in Basis",
                 );
             }
@@ -679,6 +686,8 @@ mod tests {
         };
         assert_eq!(read("- test: `a b`").unwrap().basis, [Basis::Test("a b".into())]);
         assert!(read("- test: `python -c \"x\ny\"`").unwrap_err()[0].contains("on one line"));
+        assert_eq!(read("- bug-test: `a b`").unwrap().basis, [Basis::BugTest("a b".into())]);
+        assert!(read("- bug-test: `a\nb`").unwrap_err()[0].contains("as in bug-test"));
         assert_eq!(read("- test: ran it by hand").unwrap().basis.len(), 1);
     }
 }

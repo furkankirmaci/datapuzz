@@ -19,6 +19,9 @@ inputs:
   tests:
     description: Run the tests that datapuzz.json allows
     default: "false"
+  complete:
+    description: Also fail if something is missing, such as a result, or if a test was not run
+    default: "false"
   signers:
     description: File with the public keys, if every piece must be signed. Better set it in datapuzz.json
     default: ""
@@ -36,6 +39,7 @@ runs:
         STRICT: ${{ inputs.strict }}
         SINCE: ${{ inputs.since }}
         TESTS: ${{ inputs.tests }}
+        COMPLETE: ${{ inputs.complete }}
         SIGNERS: ${{ inputs.signers }}
         PULL_REQUEST: ${{ github.event.pull_request.number }}
       run: |
@@ -52,5 +56,6 @@ runs:
           args+=(--strict "--since=${SINCE:-HEAD}")
         fi
         if [ "$TESTS" = true ]; then args+=(--tests); fi
+        if [ "$COMPLETE" = true ]; then args+=(--complete); fi
         if [ -n "$SIGNERS" ]; then args+=("--signers=$SIGNERS"); fi
         "$RUNNER_TEMP/datapuzz/datapuzz" check "${args[@]}" -- "$FOLDER"

@@ -413,7 +413,7 @@ fn run_in_copy(
         }
         let wrong = puzzle.problems.iter().filter(|(n, _)| n == name);
         problems.extend(wrong.map(|(_, p)| format!("{path}: {p}")));
-        said.add(&text);
+        said.add(name, &text);
         own.push((*path).clone());
     }
     if own.is_empty() {
@@ -426,9 +426,7 @@ fn run_in_copy(
             problems.push(format!("{path}: {author} may not change this, by the rules in datapuzz.json"));
         }
         if !policy.ignores(path) && !said.names(path, !before.contains_key(*path)) {
-            let only =
-                if said.names(path, true) { ". To quote it is not enough: say what changed" } else { "" };
-            problems.push(format!("{path}: no new piece names this change{only}"));
+            problems.push(format!("{path}: no new piece names this change{}", said.hint(path)));
         }
     }
     // Until the end, so that no other run comes between this look and the writing.
