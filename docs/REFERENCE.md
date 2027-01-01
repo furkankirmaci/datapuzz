@@ -164,16 +164,22 @@ task of somebody else.
   that the command itself names, such as the test, stay as they are. datapuzz looks at this in a copy of the files that git
   knows or does not ignore. If a proof cannot run there, a note says so,
 - if its piece quotes no such file,
+- if it is the only one about a file, and takes longer than 10 seconds or fails in that copy. Nobody can see then whether it
+  needs the code. A proof that needs files that git ignores, such as `node_modules`, fails there,
 - if no proof notices that a changed line is gone, or that its condition is the opposite, in a file that a new piece quotes,
 - or if all proofs of its piece also pass when the code is broken. datapuzz breaks the changed lines in up to 32 small ways in
   copies, such as `<` instead of `<=`, for at most half a minute.
 
 If a line, such as a log message, cannot be proven, the piece says so in Basis: `- unproven src/cart.py:12: REASON`. The
-reason is shown as a note, so that a person can judge it.
+reason is shown as a note, so that a person can judge it, and the last lines count it, as in `2 excused without proof`.
+
+With `--strict` or `--since`, every changed file with code or settings needs a proof too, in a piece that quotes it. If there
+can be none, write `- unproven conf.yaml: REASON`. Tests, lock files, plain text and the files under `ignore` in the
+[rules](#rules) need none. If more lines changed than datapuzz tries, a note says how many it tried.
 
 If only some breaks of a line go unnoticed, a note names them, as in ``src/cart.py:3: no proof notices if `return 0` becomes
 `return 1` ``. Such a case is missing in the proofs, or makes no difference. Notes are not mistakes.
-The last lines count the lines with unnoticed breaks, as in `2 of 2 requirements proven, 4 possible weak spots`, and `--json` has the number as `unnoticed`.
+The last lines count the lines with unnoticed breaks, as in `2 of 2 requirements proven, 4 possible weak spots`, and `--json` has the numbers as `unnoticed` and `excused`.
 
 A proof that takes longer than 5 minutes is stopped and counts as failed. Set another limit with `timeout` in the
 [rules](#rules).
