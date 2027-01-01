@@ -63,6 +63,8 @@ pub struct Audit {
     pub unnoticed: usize,
     /// How many lines and files have only a reason why nothing proves them.
     pub excused: usize,
+    /// How many changed lines there was no time to break.
+    pub untried: usize,
     /// What a person should know, although it is not wrong.
     pub notes: Vec<String>,
     pub strict: bool,
@@ -191,6 +193,8 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         out.notes.extend(found.notes);
         out.unnoticed = found.spots;
         out.excused = found.excused;
+        out.untried = found.untried;
+        out.notes.extend(change.lost(base, revision));
         let quotes = |name: &String, file: &String| {
             let it = |b: &Basis| matches!(b, Basis::Quote { tool: false, file: f, .. } if f == file);
             out.puzzle.pieces[name].basis.iter().any(it)
@@ -336,6 +340,9 @@ impl Audit {
             1 => ", 1 possible weak spot".into(),
             n => format!(", {n} possible weak spots"),
         };
+        if self.untried > 0 {
+            out += &format!(", {} changed lines not tried", self.untried);
+        }
         if self.excused > 0 {
             out += &format!(", {} excused without proof", self.excused);
         }

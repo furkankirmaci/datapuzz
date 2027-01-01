@@ -7,9 +7,9 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::files::{git, mentions, old_file};
+use crate::files::{changed_lines, git, lost_checks, mentions, old_file};
 use crate::hidden::hidden_text;
-use crate::mutate::is_text;
+use crate::mutate::{is_text, runs};
 use crate::piece::{Basis, EXTENSION, Intent, Piece, is_setup};
 use crate::policy::{self, Policy};
 use crate::puzzle::Puzzle;
@@ -61,7 +61,11 @@ impl Change {
         code.extend(new.iter().cloned());
         code.retain(|f| {
             let part_of_puzzle = [EXTENSION, ".sig", record::FILE].iter().any(|end| f.ends_with(end));
-            !part_of_puzzle && !is_text(f) && !policy.protects(f) && !policy.ignores(f)
+            let page = || {
+                let text = fs::read_to_string(root.join(f)).unwrap_or_default();
+                f.ends_with(".html") && runs(&text, &changed_lines(root, since, f, &text))
+            };
+            !part_of_puzzle && (!is_text(f) || page()) && !policy.protects(f) && !policy.ignores(f)
         });
         let names = new.iter().filter_map(|f| f.rsplit('/').next()?.strip_suffix(EXTENSION));
         let pieces: BTreeSet<String> =
@@ -84,10 +88,30 @@ impl Change {
         let files = self.code.iter().filter(|f| {
             let name = f.rsplit('/').next().unwrap_or_default();
             let lock = [".lock", "-lock.json", "-lock.yaml", ".sum"].iter().any(|end| name.ends_with(end));
-            !lock && !name.starts_with(".git") && !is_test(f) && fs::read_to_string(root.join(f)).is_ok()
+            let text = fs::read_to_string(root.join(f));
+            !lock && !name.starts_with(".git") && text.is_ok_and(|t| !is_test(f, &t))
         });
         let teller = |f: &String| self.told.iter().find(|n| mentions(&puzzle.pieces[*n].statements(), f));
         files.filter_map(|f| Some((f, teller(f)?))).collect()
+    }
+
+    /// What was checked before the change and is not any more. No proof can tell if that is right.
+    pub fn lost(&self, root: &Path, since: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for file in self.code.iter().filter(|f| !self.new.contains(*f)) {
+            let text = fs::read_to_string(root.join(file)).unwrap_or_default();
+            let lost = lost_checks(root, since, file, &text);
+            if !lost.is_empty() {
+                let some: Vec<_> = lost.iter().take(3).map(|l| format!("`{l}`")).collect();
+                let more =
+                    if lost.len() > 3 { format!(" and {} more", lost.len() - 3) } else { String::new() };
+                out.push(format!(
+                    "{file}: gone since {since}, so see if that is right: {}{more}",
+                    some.join(", ")
+                ));
+            }
+        }
+        out
     }
 
     /// What no check can decide, but readers should look at: changed code that nothing shows to be right, and evidence that
@@ -130,8 +154,30 @@ impl Change {
     }
 }
 
-/// Whether a file is a test, by a whole word in its path, so that `src/checkout.py` and `src/latest.py` are none.
-fn is_test(path: &str) -> bool {
+/// Whether a file is a test: it is in a folder for tests, or has the name of one and tests something. So `src/latest.py` is
+/// none, and neither is `src/test_mode.py` if it only has code.
+fn is_test(path: &str, text: &str) -> bool {
+    let folders = ["test", "tests", "__tests__", "spec", "specs", "testdata", "fixtures"];
+    if path.rsplit('/').skip(1).any(|f| folders.contains(&f.to_ascii_lowercase().as_str())) {
+        return true;
+    }
+    let marks = [
+        "assert",
+        "def test",
+        "unittest",
+        "pytest",
+        "expect(",
+        "describe(",
+        "it(",
+        "test(",
+        "@Test",
+        "[test]",
+        "func Test",
+        "[Fact]",
+    ];
+    if !marks.iter().any(|m| text.contains(m)) {
+        return false;
+    }
     let words = ["test", "tests", "spec", "specs", "conftest"];
     let stem = path.rsplit('/').next().unwrap_or_default().split('.').next().unwrap_or_default();
     path.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| words.contains(&w))

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, bail};
 
 use crate::files::{changed_lines, git, has_link, inside, lend, mentions, packages, private_dir, take_back};
-use crate::mutate::{is_text, mutants};
+use crate::mutate::{comment, is_text, mutants, own_tests};
 use crate::piece::Basis;
 use crate::policy::Policy;
 use crate::puzzle::Puzzle;
@@ -90,6 +90,8 @@ pub(crate) struct Found {
     pub spots: usize,
     /// How many lines have only a reason why nothing proves them.
     pub excused: usize,
+    /// How many changed lines there was no time to break.
+    pub untried: usize,
     /// Files with a proof that was seen to notice broken code.
     pub covered: BTreeSet<String>,
     /// Files of new pieces whose proofs could not be looked at, and why.
@@ -158,30 +160,54 @@ pub(crate) fn empty_proofs(
         }
         todo.push((name, command, code));
     }
-    // Whether it passes in a copy, how long that takes, and whether it passes without the code.
+    // Whether it passes in a copy, how long that takes, whether it passes without the code, and whether a comment breaks it.
     let tries = in_parallel(todo.len(), |i| {
         let (_, command, code) = &todo[i];
         let place = copy()?;
         let start = Instant::now();
         let whole = run(command, &place, policy).is_none();
-        let took = start.elapsed();
+        let first = start.elapsed();
+        // The first time can have to build everything. What counts is how long it takes after that.
+        let (mut took, mut harmless) = (first, true);
+        let noted: Vec<_> = code.iter().filter(|f| !comment(f).is_empty()).collect();
+        if whole && (first >= SLOW || !noted.is_empty()) {
+            for file in noted {
+                let path = place.join(file);
+                let text = fs::read_to_string(&path)?;
+                let gap = if text.ends_with('\n') || text.is_empty() { "" } else { "\n" };
+                fs::write(&path, format!("{text}{gap}{} datapuzz\n", comment(file)))?;
+            }
+            let start = Instant::now();
+            harmless = run(command, &place, policy).is_none();
+            took = took.min(start.elapsed());
+        }
         let mut blank = Ok(());
         for file in code {
             let path = place.join(file);
             blank = blank.and_then(|()| fs::create_dir_all(path.parent().unwrap_or(&place)));
-            blank = blank.and_then(|()| fs::write(&path, ""));
+            // Without its own tests, nothing in it could fail.
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let tests: Vec<&str> =
+                own_tests(file, &text).map_or(Vec::new(), |n| text.lines().skip(n - 1).collect());
+            blank = blank.and_then(|()| fs::write(&path, tests.join("\n")));
         }
         let without = blank.is_ok() && run(command, &place, policy).is_none();
         remove(&place);
         blank?;
-        Ok((whole, took, without))
+        Ok((whole, took, first >= SLOW, without, harmless))
     })?;
-    for ((name, command, code), (whole, took, without)) in todo.into_iter().zip(tries) {
+    for ((name, command, code), (whole, took, builds, without, harmless)) in todo.into_iter().zip(tries) {
         let files: BTreeSet<String> = code.iter().map(ToString::to_string).collect();
         let code = code.into_iter().collect::<Vec<_>>().join(", ");
         if without {
             let problem = format!(
                 "the proof `{command}` also passes if {code} is empty, so it proves nothing about it"
+            );
+            out.empty.push((name.clone(), command.clone(), problem));
+        } else if whole && !harmless {
+            let problem = format!(
+                "the proof `{command}` fails if only a comment is added to {code}: it reads the text of the code instead of \
+                 running it, or cannot run twice"
             );
             out.empty.push((name.clone(), command.clone(), problem));
         } else if !whole {
@@ -194,7 +220,7 @@ pub(crate) fn empty_proofs(
                 out.unclear.extend(files.into_iter().map(|f| (f, why)));
             }
         } else {
-            sound.push(Sound { piece: name, command, files, took });
+            sound.push(Sound { piece: name, command, files, took, builds });
         }
     }
     blind_proofs(puzzle, fresh, &sound, root, revision, policy, &copy, &remove, &mut out)?;
@@ -236,14 +262,18 @@ struct Sound<'a> {
     command: &'a String,
     files: BTreeSet<String>,
     took: Duration,
+    /// Whether it is slow the first time in a copy, so that it has to run once before the code is broken.
+    builds: bool,
 }
 
 /// A change of the code by its number, and for each proof by its number: did it notice?
 type Tried = (usize, Vec<(usize, bool)>);
 
 /// How many changes of the code are tried at most, how many if they are small ones, and for how long. A proof that is slower than `SLOW` is left out.
-const CHANGES: usize = 32;
+const CHANGES: usize = 256;
 const SMALL: usize = 16;
+/// How many lines without a proof are told one by one.
+const MOST_SHOWN: usize = 10;
 const PATIENCE: Duration = Duration::from_secs(30);
 const SLOW: Duration = Duration::from_secs(10);
 
@@ -290,10 +320,14 @@ fn blind_proofs(
         out.covered.extend(proofs.iter().flat_map(|p| p.files.iter().cloned()));
         return Ok(());
     }
-    let start = Instant::now();
+    let builds = proofs.iter().any(|p| p.builds);
     // For each change that was tried: which proofs look at the file, and whether they noticed.
     let work = |next: &AtomicUsize, todo: &[usize]| -> Result<Vec<Tried>> {
         let (place, mut tried) = (copy()?, Vec::new());
+        for p in proofs.iter().filter(|p| p.builds) {
+            run(p.command, &place, policy);
+        }
+        let start = Instant::now();
         while let Some(&i) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
             if start.elapsed() >= PATIENCE {
                 break;
@@ -328,10 +362,15 @@ fn blind_proofs(
         remove(&place);
         Ok(tried)
     };
-    let (strong, mut weak): (Vec<usize>, Vec<usize>) = (0..changes.len()).partition(|i| changes[*i].1.strong);
+    let (mut strong, mut weak): (Vec<usize>, Vec<usize>) =
+        (0..changes.len()).partition(|i| changes[*i].1.strong);
+    // Spread over the code, in case the time is up before the end.
+    strong.sort_by_key(|i| i.reverse_bits());
     let mut tried: Vec<Tried> = Vec::new();
     let next = AtomicUsize::new(0);
-    for part in in_threads(strong.len(), || work(&next, &strong)) {
+    // Each thread builds all of it once, so a build gets few of them.
+    let most = if builds { 2 } else { usize::MAX };
+    for part in in_threads(strong.len().min(most), || work(&next, &strong)) {
         tried.extend(part?);
     }
     // If nothing looks at a line, smaller changes of it tell nothing new.
@@ -339,7 +378,7 @@ fn blind_proofs(
     let open: BTreeSet<_> =
         tried.iter().filter(|(_, r)| !r.iter().any(|(_, n)| *n)).map(|(i, _)| place(*i)).collect();
     weak.retain(|i| !open.contains(&place(*i)));
-    weak.truncate(SMALL.saturating_sub(strong.len()));
+    weak.truncate(if builds { 0 } else { SMALL.saturating_sub(strong.len()) });
     let most = strong.len() + weak.len();
     let next = AtomicUsize::new(0);
     for part in in_threads(weak.len(), || work(&next, &weak)) {
@@ -347,7 +386,12 @@ fn blind_proofs(
     }
     tried.sort();
     let lines_tried = tried.iter().map(|(i, _)| place(*i)).collect::<BTreeSet<_>>().len();
-    if lines_tried < lines_in_all {
+    let skipped = |i: &&usize| !tried.iter().any(|(t, _)| t == *i);
+    let left: BTreeSet<_> = strong.iter().filter(skipped).map(|i| place(*i)).collect();
+    out.untried = left.len()
+        + lines_in_all
+            .saturating_sub(changes.iter().map(|(f, m)| (f, m.line)).collect::<BTreeSet<_>>().len());
+    if out.untried > 0 {
         out.notes.push(format!(
             "only {lines_tried} of {lines_in_all} changed lines were tried, so others can be unproven too"
         ));
@@ -386,14 +430,11 @@ fn blind_proofs(
         let (file, change) = &changes[*i];
         if !good.any(|(_, n)| *n) {
             let (unnoticed, unseen) = lines.entry((file, change.line)).or_default();
-            unnoticed.push(match (change.strong, change.new.trim()) {
-                (_, "" | "pass") => "is gone".to_string(),
-                (true, _) => "does the opposite".into(),
-                (false, new) => format!("becomes `{new}`"),
-            });
+            unnoticed.push(change.says());
             *unseen |= change.strong;
         }
     }
+    let mut more = Vec::new();
     for ((file, line), (unnoticed, unseen)) in lines {
         let place = format!("{file}:{line}");
         let text = fs::read_to_string(root.join(file))?;
@@ -407,6 +448,11 @@ fn blind_proofs(
             continue;
         }
         out.spots += 1;
+        // So many that a list of them helps nobody.
+        if unseen && owner.is_some() && out.open.len() >= MOST_SHOWN {
+            more.push(place);
+            continue;
+        }
         match owner.filter(|_| unseen) {
             Some(p) => {
                 // To say once what to do is enough.
@@ -419,6 +465,12 @@ fn blind_proofs(
             }
             None => out.notes.push(format!("{place}: {what}")),
         }
+    }
+    if let Some((name, _)) = out.open.last().filter(|_| !more.is_empty()) {
+        out.open.push((
+            name.clone(),
+            format!("{} more lines that no proof looks at: {}", more.len(), more.join(", ")),
+        ));
     }
     Ok(())
 }
@@ -444,6 +496,12 @@ pub(crate) fn excuse<'a>(
 mod tests {
     use super::*;
     use crate::audit::{Rules, audit};
+
+    /// A command that runs `a.py` and looks at it.
+    fn python(what: &str) -> String {
+        let name = if cfg!(windows) { "python" } else { "python3" };
+        format!("{name} -B -c \"import a; assert {what}\"")
+    }
 
     #[test]
     fn code_that_a_command_loads_is_no_test() {
@@ -531,7 +589,7 @@ mod tests {
         let dir = root.join("p");
         fs::create_dir_all(&dir).unwrap();
         git(&root, &["init", "-q"]).unwrap();
-        fs::write(root.join("a.py"), "a = 1 + 2\nb = 7\nc = 3 < 4\n").unwrap();
+        fs::write(root.join("a.py"), "a = 1 + 2\nb = 7\nc = 'x'\n").unwrap();
         let find = |word: &str| {
             if cfg!(windows) {
                 format!("type a*.py | findstr /C:\"{word}\"")
@@ -539,6 +597,7 @@ mod tests {
                 format!("cat a*.py | grep -F '{word}'")
             }
         };
+        let (one, three) = (python("a.a == 3"), python("a.c"));
         let look = |proofs: &[String]| {
             let head =
                 "---\nby: ann\nintent: finding\nconfidence: high\n---\nDone.\n## Must\n- own: d\n## Basis\n";
@@ -547,31 +606,40 @@ mod tests {
             fs::write(dir.join("fix.puzz.md"), text).unwrap();
             audit(&dir, Some(&root), &Rules { prove: true, ..Rules::default() }).unwrap()
         };
-        // It reads the file, but only whether something is in it.
-        let a = look(&[find(" = ")]);
-        assert!(format!("{:?}", a.puzzle.problems).contains("does not look at what the code does"));
-        assert!(a.proven()[0].2.is_none());
-        let a = look(&[find("a = 1 + 2"), find("c = 3 < 4")]);
+        // One runs the file, but only sees whether something is in it. The other only reads its text.
+        for (proof, problem) in [
+            (python("set('abc') & set(dir(a))"), "does not look at what the code does"),
+            (find("b = 7"), "does not look at what the code does"),
+            (python("len(open('a' + '.py').read()) == 24"), "fails if only a comment is added to a.py"),
+        ] {
+            let a = look(&[proof]);
+            assert!(format!("{:?}", a.puzzle.problems).contains(problem), "{:?}", a.puzzle.problems);
+            assert!(a.proven()[0].2.is_none());
+        }
+        let a = look(&[one.clone(), three.clone()]);
         // Nothing looks at the second line.
         assert_eq!(a.puzzle.problems.len(), 1, "{:?}", a.puzzle.problems);
         let problem = &a.puzzle.problems[0].1;
-        assert!(problem.starts_with("a.py:2: no proof notices if `b = 7` is gone."), "{problem}");
+        assert!(
+            problem.starts_with("a.py:2: no proof notices if `b = 7` is gone or becomes `b = 15`."),
+            "{problem}"
+        );
         assert!(a.proven()[0].2.is_some());
         assert!(crate::report::report(&a).contains("**1 of 1 proven, 1 possible weak spot**"));
         // A reason settles it, and a person sees the reason. It is about this line only.
         let with = |why: &str| {
-            let a = look(&[find("a = 1 + 2"), format!("{}`\n{why}\n- because `x", find("c = 3 < 4"))]);
+            let a = look(&[one.clone(), format!("{three}`\n{why}\n- because `x")]);
             (a.puzzle.problems.len(), a.unnoticed, a.notes.iter().any(|n| n.ends_with("fix says: a label")))
         };
         assert_eq!(with("- unproven a.py:2: a label"), (0, 0, true));
         assert_eq!(with("- unproven a.py:2:"), (1, 1, false));
         assert_eq!(with("- unproven a.py:21: a label"), (1, 1, false));
         // One break of the line is noticed, so the other is only a note.
-        let a = look(&[find("a = 1 + 2"), find("b = "), find("c = 3 < 4")]);
+        let a = look(&[one.clone(), python("a.b < 9"), three.clone()]);
         assert!(a.puzzle.problems.is_empty() && a.unnoticed == 1, "{:?}", a.puzzle.problems);
         let note = "a.py:2: no proof notices if `b = 7` becomes `b = 8`";
         assert!(a.notes.iter().any(|n| n == note), "{:?}", a.notes);
-        assert_eq!(fs::read_to_string(root.join("a.py")).unwrap(), "a = 1 + 2\nb = 7\nc = 3 < 4\n");
+        assert_eq!(fs::read_to_string(root.join("a.py")).unwrap(), "a = 1 + 2\nb = 7\nc = 'x'\n");
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -593,22 +661,15 @@ mod tests {
         commit();
         git(&root, &["branch", "base"]).unwrap();
         write("a.py", "a = 1\nb = 2\n");
-        for name in ["b.py", "test_a.py", "x.lock"] {
-            write(name, "c = 3\n");
-        }
-        let proof = |word: &str| {
-            if cfg!(windows) {
-                format!("type a*.py | findstr /C:\"{word}\"")
-            } else {
-                format!("cat a*.py | grep -F '{word}'")
-            }
-        };
+        write("b.py", "c = 3\n");
+        write("test_a.py", "assert 3\n");
+        write("x.lock", "c = 3\n");
         let look = |since: &str, more: &str| {
             if !more.is_empty() {
                 let text = format!(
                     "---\nby: ann\nintent: finding\nconfidence: high\n---\nI changed a.py, b.py, test_a.py and x.lock.\n\
                      ## Must\n- own: d\n## Basis\n- source a.py: \"a = 1\"\n- proof own: `{}`\n{more}\n",
-                    proof("a = 1")
+                    python("a.a == 1")
                 );
                 write("p/fix.puzz.md", &text);
             }

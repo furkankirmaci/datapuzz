@@ -164,12 +164,15 @@ task of somebody else.
   that the command itself names, such as the test, stay as they are. datapuzz looks at this in a copy of the files that git
   knows or does not ignore. If a proof cannot run there, a note says so,
 - if its piece quotes no such file,
+- if it fails once a comment is added to the code. Then it reads the text instead of running it, or cannot run twice,
 - if it is the only one about a file, and takes longer than 10 seconds or fails in that copy. Nobody can see then whether it
-  needs the code. The copy has links to ignored folders of packages: `node_modules`,
+  needs the code. If it has to build something first, only the time after that counts. The copy has links to ignored folders of packages: `node_modules`,
   `bower_components`, `.venv`, `venv` and `vendor`. A proof that needs other ignored files, such as a build, fails there,
-- if no proof notices that a changed line is gone, or that its condition is the opposite, in a file that a new piece quotes,
-- or if all proofs of its piece also pass when the code is broken. datapuzz breaks the changed lines in up to 32 small ways in
-  copies, such as `<` instead of `<=`, for at most half a minute.
+- if no proof notices a break of a changed line, in a file that a new piece quotes: the line is gone, its condition is the
+  opposite, only one side of `a ? b : c` is ever taken, the number in `LIMIT = 10` is another, a decorator such as
+  `@login_required` is gone, or an error that the code swallows is thrown,
+- or if all proofs of its piece also pass when the code is broken. datapuzz breaks up to 256 changed lines in copies, for
+  about half a minute, and some of them in small ways, such as `<` instead of `<=`.
 
 git tells which lines changed. So a new line counts even if the same text stands elsewhere in the file, and so does a line that
 moved. Other spaces alone are no change.
@@ -179,7 +182,11 @@ reason is shown as a note, so that a person can judge it, and the last lines cou
 
 With `--strict` or `--since`, every changed file with code or settings needs a proof too, in a piece that quotes it. If there
 can be none, write `- unproven conf.yaml: REASON`. Tests, lock files, plain text and the files under `ignore` in the
-[rules](#rules) need none. If more lines changed than datapuzz tries, a note says how many it tried.
+[rules](#rules) need none. A file is a test if it is in a folder such as `tests`, or has the name of one and tests something.
+A page with a changed script counts as code. If there was no time for all lines, the last line says so, as in
+`90 changed lines not tried`, and `--json` has the number as `untried`.
+
+A note lists conditions, errors and assertions that the change took out of a file. No proof can tell if that is right.
 
 If only some breaks of a line go unnoticed, a note names them, as in ``src/cart.py:3: no proof notices if `return 0` becomes
 `return 1` ``. Such a case is missing in the proofs, or makes no difference. Notes are not mistakes.
