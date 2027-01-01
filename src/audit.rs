@@ -10,7 +10,7 @@ use crate::changes::{Change, changes, is_from, no_commits};
 use crate::files::old_file;
 use crate::piece::{Basis, EXTENSION, Intent, Must, Piece, Rel};
 use crate::policy::{self, Policy};
-use crate::prove::{empty_proofs, passing_in};
+use crate::prove::{empty_proofs, excuse, passing_in};
 use crate::puzzle::Puzzle;
 use crate::record;
 use crate::shell::{self, run};
@@ -61,6 +61,8 @@ pub struct Audit {
     pub prove: bool,
     /// How many lines have a small break that no proof noticed. Mistakes and notes name them.
     pub unnoticed: usize,
+    /// How many lines and files have only a reason why nothing proves them.
+    pub excused: usize,
     /// What a person should know, although it is not wrong.
     pub notes: Vec<String>,
     pub strict: bool,
@@ -174,7 +176,12 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         out.prove = true;
         let ran: Vec<_> = tests.iter().filter(|t| proofs.contains(*t) && out.passed.contains(&t.1)).collect();
         let revision = rules.before.as_deref().or(since).unwrap_or("HEAD");
-        let found = empty_proofs(&out.puzzle, &ran, base, revision, &unread)?;
+        // In CI the pieces of the change are in the record already.
+        let fresh: BTreeSet<String> = (out.puzzle.live())
+            .filter(|p| out.puzzle.record.of(&p.name).is_none() || !is_from(dir, base, revision, &p.name))
+            .map(|p| p.name.clone())
+            .collect();
+        let found = empty_proofs(&out.puzzle, &fresh, &ran, base, revision, &unread)?;
         for (name, command, _) in &found.empty {
             out.empty.insert((name.clone(), command.clone()));
         }
@@ -183,6 +190,40 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
         out.puzzle.problems.extend(found.open);
         out.notes.extend(found.notes);
         out.unnoticed = found.spots;
+        out.excused = found.excused;
+        let quotes = |name: &String, file: &String| {
+            let it = |b: &Basis| matches!(b, Basis::Quote { tool: false, file: f, .. } if f == file);
+            out.puzzle.pieces[name].basis.iter().any(it)
+        };
+        let mut open = change.to_prove(base, &out.puzzle);
+        for file in found.unclear.keys() {
+            if let Some(piece) = fresh.iter().find(|n| quotes(n, file))
+                && open.iter().all(|(f, _)| *f != file)
+            {
+                open.push((file, piece));
+            }
+        }
+        let (mut problems, mut reasons) = (Vec::new(), Vec::new());
+        for (file, piece) in open {
+            // A proof that is wrong itself is a mistake already. A test that a person allowed is fine.
+            let known =
+                tests.iter().any(|t| quotes(&t.0, file) && (!good.contains(t) || !proofs.contains(t)));
+            if found.covered.contains(file) || known {
+                continue;
+            }
+            if let Some((name, why)) = excuse(&out.puzzle, &fresh, file) {
+                reasons.push(format!("{file}: nothing proves it. {name} says: {why}"));
+                continue;
+            }
+            let why = found.unclear.get(file).copied().unwrap_or("no piece with a proof quotes it");
+            problems.push((
+                piece.clone(),
+                format!("{file} is unproven: {why}. Correct that, or write `- unproven {file}: REASON`"),
+            ));
+        }
+        out.excused += reasons.len();
+        out.puzzle.problems.extend(problems);
+        out.notes.extend(reasons);
         if !proofs.is_empty() && unread.container.is_none() {
             out.notes.push(
                 "the proofs ran with your rights. With --container IMAGE they have no network and change no file".into(),
@@ -290,11 +331,15 @@ pub fn untested(puzzle: &Puzzle, passed: &dyn Fn(&str, &str) -> bool) -> Notes {
 impl Audit {
     /// What to say after the number of proven requirements, so that it does not promise too much.
     pub fn weak_spots(&self) -> String {
-        match self.unnoticed {
+        let mut out = match self.unnoticed {
             0 => String::new(),
             1 => ", 1 possible weak spot".into(),
             n => format!(", {n} possible weak spots"),
+        };
+        if self.excused > 0 {
+            out += &format!(", {} excused without proof", self.excused);
         }
+        out
     }
 
     /// Each requirement as (piece, requirement, who proved it), without a name if it is open.

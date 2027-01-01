@@ -79,6 +79,17 @@ impl Change {
         self.new.iter().any(|f| mentions(command, f))
     }
 
+    /// Changed code that needs a proof, and the new piece that tells of it. Tests, lock files and what is no text need none.
+    pub fn to_prove<'a>(&'a self, root: &Path, puzzle: &Puzzle) -> Vec<(&'a String, &'a String)> {
+        let files = self.code.iter().filter(|f| {
+            let name = f.rsplit('/').next().unwrap_or_default();
+            let lock = [".lock", "-lock.json", "-lock.yaml", ".sum"].iter().any(|end| name.ends_with(end));
+            !lock && !name.starts_with(".git") && !is_test(f) && fs::read_to_string(root.join(f)).is_ok()
+        });
+        let teller = |f: &String| self.told.iter().find(|n| mentions(&puzzle.pieces[*n].statements(), f));
+        files.filter_map(|f| Some((f, teller(f)?))).collect()
+    }
+
     /// What no check can decide, but readers should look at: changed code that nothing shows to be right, and evidence that
     /// came with the change. `shows` tells whether a command of a piece counts.
     pub fn notes(&self, puzzle: &Puzzle, shows: &dyn Fn(&Piece, &String) -> bool) -> Vec<String> {
@@ -117,6 +128,14 @@ impl Change {
         }
         out
     }
+}
+
+/// Whether a file is a test, by a whole word in its path, so that `src/checkout.py` and `src/latest.py` are none.
+fn is_test(path: &str) -> bool {
+    let words = ["test", "tests", "spec", "specs", "conftest"];
+    let stem = path.rsplit('/').next().unwrap_or_default().split('.').next().unwrap_or_default();
+    path.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| words.contains(&w))
+        || ["Test", "Tests", "Spec"].iter().any(|end| stem.ends_with(end))
 }
 
 /// What pieces say about files.

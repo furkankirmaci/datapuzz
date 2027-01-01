@@ -91,7 +91,8 @@ given, or if the piece was in that revision already. Otherwise it is a mistake t
 A proof is a test. It proves nothing if it also succeeds when the files are empty that its piece quotes as `source`, other
 than those that the command names. So that piece quotes at least one file. A program looks at that in a copy of the project.
 
-`unproven FILE:LINE: REASON` in Basis says why no proof can notice if this line breaks. Everywhere else it is reasoning.
+`unproven FILE:LINE: REASON` in Basis says why no proof can notice if this line breaks, and `unproven FILE: REASON` why none is
+about this file. Everywhere else it is reasoning.
 
 ## Signatures
 

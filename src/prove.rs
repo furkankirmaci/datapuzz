@@ -72,12 +72,19 @@ pub(crate) struct Found {
     pub notes: Vec<String>,
     /// How many lines have a break that no proof noticed.
     pub spots: usize,
+    /// How many lines have only a reason why nothing proves them.
+    pub excused: usize,
+    /// Files with a proof that was seen to notice broken code.
+    pub covered: BTreeSet<String>,
+    /// Files of new pieces whose proofs could not be looked at, and why.
+    pub unclear: BTreeMap<String, &'static str>,
 }
 
 /// Proofs that say nothing about the code: they also pass if the files that their piece quotes are empty. Looks at it
-/// in copies, and then whether the others notice broken code.
+/// in copies, and then whether the others notice broken code. `fresh` are the pieces that came with the change.
 pub(crate) fn empty_proofs(
     puzzle: &Puzzle,
+    fresh: &BTreeSet<String>,
     proofs: &[&(String, String)],
     root: &Path,
     revision: &str,
@@ -114,7 +121,7 @@ pub(crate) fn empty_proofs(
             .collect();
         if code.is_empty() {
             // The code of an older piece can have moved since.
-            if puzzle.record.of(name).is_none() {
+            if fresh.contains(name) {
                 let problem =
                     format!("quote the code that the proof `{command}` is about, with source FILE: \"...\"");
                 out.empty.push((name.clone(), command.clone(), problem));
@@ -153,11 +160,16 @@ pub(crate) fn empty_proofs(
             out.notes.push(format!(
                 "{name}: cannot tell if the proof `{command}` needs {code}, because it fails in a copy of the project"
             ));
+            if fresh.contains(name) {
+                let why = "its proof fails in a copy of the project, which has no files that git ignores and none that \
+                           an earlier run left behind";
+                out.unclear.extend(files.into_iter().map(|f| (f, why)));
+            }
         } else {
             sound.push(Sound { piece: name, command, files, took });
         }
     }
-    blind_proofs(puzzle, &sound, root, revision, policy, &copy, &mut out)?;
+    blind_proofs(puzzle, fresh, &sound, root, revision, policy, &copy, &mut out)?;
     Ok(out)
 }
 
@@ -212,6 +224,7 @@ const SLOW: Duration = Duration::from_secs(10);
 #[allow(clippy::too_many_arguments)]
 fn blind_proofs(
     puzzle: &Puzzle,
+    fresh: &BTreeSet<String>,
     proofs: &[Sound],
     root: &Path,
     revision: &str,
@@ -225,6 +238,11 @@ fn blind_proofs(
     out.notes.extend(slow.iter().map(|p| {
         format!("{}: the proof `{}` is too slow to see if it notices broken code", p.piece, p.command)
     }));
+    for p in slow.iter().filter(|p| fresh.contains(p.piece)) {
+        let why = "its proof takes longer than 10 seconds, so nobody can see if it notices broken code";
+        out.unclear.extend(p.files.iter().map(|f| (f.clone(), why)));
+    }
+    let mut lines_in_all = 0;
     let mut changes = Vec::new();
     let files: BTreeSet<&String> = proofs.iter().flat_map(|p| &p.files).filter(|f| !is_text(f)).collect();
     for file in &files {
@@ -234,14 +252,17 @@ fn blind_proofs(
         let numbered = || text.lines().enumerate().map(|(i, l)| (i + 1, l.trim()));
         let mut lines: BTreeSet<usize> =
             numbered().filter(|(_, l)| !old.contains(l)).map(|(i, _)| i).collect();
-        let new = |p: &&&Sound| p.files.contains(*file) && puzzle.record.of(p.piece).is_none();
+        let new = |p: &&&Sound| p.files.contains(*file) && fresh.contains(p.piece);
         if lines.is_empty() && proofs.iter().any(|p| new(&p)) {
             lines = numbered().map(|(i, _)| i).collect();
         }
         let most = (CHANGES / files.len()).max(2);
+        let all = mutants(file, &text, &lines, usize::MAX);
+        lines_in_all += all.iter().map(|m| m.line).collect::<BTreeSet<_>>().len();
         changes.extend(mutants(file, &text, &lines, most).into_iter().map(|m| (file.as_str(), m)));
     }
     if changes.is_empty() {
+        out.covered.extend(proofs.iter().flat_map(|p| p.files.iter().cloned()));
         return Ok(());
     }
     let start = Instant::now();
@@ -300,7 +321,12 @@ fn blind_proofs(
         tried.extend(part?);
     }
     tried.sort();
-    if tried.len() < most {
+    let lines_tried = tried.iter().map(|(i, _)| place(*i)).collect::<BTreeSet<_>>().len();
+    if lines_tried < lines_in_all {
+        out.notes.push(format!(
+            "only {lines_tried} of {lines_in_all} changed lines were tried, so others can be unproven too"
+        ));
+    } else if tried.len() < most {
         out.notes.push(format!("only {} of {} small changes of the code were tried", tried.len(), most));
     }
     let pieces: BTreeSet<&String> = proofs.iter().map(|p| p.piece).collect();
@@ -323,6 +349,8 @@ fn blind_proofs(
             }
         }
     }
+    let seeing = proofs.iter().filter(|p| !blind.contains(p.piece));
+    out.covered.extend(seeing.flat_map(|p| p.files.iter().cloned()));
     // For each line: what it became unnoticed, and whether that shows that nothing looks at it.
     let mut lines: BTreeMap<(&str, usize), (Vec<String>, bool)> = BTreeMap::new();
     for (i, result) in &tried {
@@ -346,9 +374,10 @@ fn blind_proofs(
         let text = fs::read_to_string(root.join(file))?;
         let old = text.lines().nth(line - 1).unwrap_or_default().trim();
         let what = format!("no proof notices if `{old}` {}", unnoticed.join(" or "));
-        let new = |p: &&&Sound| puzzle.record.of(p.piece).is_none() && !blind.contains(p.piece);
+        let new = |p: &&&Sound| fresh.contains(p.piece) && !blind.contains(p.piece);
         let owner = proofs.iter().filter(new).find(|p| p.files.contains(file));
-        if let Some((piece, why)) = excuse(puzzle, &place) {
+        if let Some((piece, why)) = excuse(puzzle, fresh, &place) {
+            out.excused += 1;
             out.notes.push(format!("{place}: {what}. {piece} says: {why}"));
             continue;
         }
@@ -369,13 +398,20 @@ fn blind_proofs(
     Ok(())
 }
 
-/// Why no proof can notice a break of this line, as a new piece says it in Basis: `unproven FILE:LINE: REASON`.
-fn excuse<'a>(puzzle: &'a Puzzle, place: &str) -> Option<(&'a str, &'a str)> {
-    let new = puzzle.live().filter(|p| puzzle.record.of(&p.name).is_none());
+/// Why no proof can notice a break of this line or file, as a new piece says it in Basis: `unproven FILE:LINE: REASON` or
+/// `unproven FILE: REASON`.
+pub(crate) fn excuse<'a>(
+    puzzle: &'a Puzzle,
+    fresh: &BTreeSet<String>,
+    place: &str,
+) -> Option<(&'a str, &'a str)> {
+    let new = puzzle.live().filter(|p| fresh.contains(&p.name));
     new.flat_map(|p| p.basis.iter().map(move |b| (p, b))).find_map(|(p, b)| {
         let Basis::Inference(text) = b else { return None };
         let why = text.strip_prefix("unproven ")?.trim_start().strip_prefix(place)?.strip_prefix(':')?.trim();
-        (!why.is_empty()).then_some((p.name.as_str(), why))
+        // A reason for one line is none for the file.
+        let line = why.split_once(':').is_some_and(|(n, _)| n.parse::<usize>().is_ok());
+        (!why.is_empty() && !line).then_some((p.name.as_str(), why))
     })
 }
 
@@ -496,6 +532,62 @@ mod tests {
         let note = "a.py:2: no proof notices if `b = 7` becomes `b = 8`";
         assert!(a.notes.iter().any(|n| n == note), "{:?}", a.notes);
         assert_eq!(fs::read_to_string(root.join("a.py")).unwrap(), "a = 1 + 2\nb = 7\nc = 3 < 4\n");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn every_changed_file_needs_a_proof_also_in_ci() {
+        let root = private_dir("files").unwrap();
+        let dir = root.join("p");
+        let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+        let commit = || {
+            git(&root, &["add", "."]).unwrap();
+            git(&root, &[&who[..], &["commit", "-qm", "x", "--no-verify"]].concat()).unwrap();
+        };
+        fs::create_dir_all(&dir).unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+        for name in ["a.py", "b.py", "test_a.py", "x.lock"] {
+            write(name, "");
+        }
+        commit();
+        git(&root, &["branch", "base"]).unwrap();
+        write("a.py", "a = 1\nb = 2\n");
+        for name in ["b.py", "test_a.py", "x.lock"] {
+            write(name, "c = 3\n");
+        }
+        let proof = |word: &str| {
+            if cfg!(windows) {
+                format!("type a*.py | findstr /C:\"{word}\"")
+            } else {
+                format!("cat a*.py | grep -F '{word}'")
+            }
+        };
+        let look = |since: &str, more: &str| {
+            if !more.is_empty() {
+                let text = format!(
+                    "---\nby: ann\nintent: finding\nconfidence: high\n---\nI changed a.py, b.py, test_a.py and x.lock.\n\
+                     ## Must\n- own: d\n## Basis\n- source a.py: \"a = 1\"\n- proof own: `{}`\n{more}\n",
+                    proof("a = 1")
+                );
+                write("p/fix.puzz.md", &text);
+            }
+            let rules = Rules { prove: true, since: Some(since.into()), ..Rules::default() };
+            let a = audit(&dir, Some(&root), &rules).unwrap();
+            let problems: Vec<_> = a.puzzle.problems.iter().map(|(_, p)| p[..6].to_string()).collect();
+            (problems, a.excused)
+        };
+        // The second line of a.py, and all of b.py. Nobody proves a test or a lock file.
+        let all = (vec!["a.py:2".to_string(), "b.py i".into()], 0);
+        assert_eq!(look("HEAD", "- because"), all);
+        // A reason for a line is none for its file.
+        assert_eq!(look("HEAD", "- unproven b.py:1: x"), all);
+        assert_eq!(look("HEAD", "- unproven b.py: x\n- unproven a.py:2: y"), (vec![], 2));
+        // The same once it is in the record and committed.
+        look("HEAD", "- because");
+        crate::seal::seal(&dir, Some(&root)).unwrap();
+        commit();
+        assert_eq!(look("base", ""), all);
         fs::remove_dir_all(&root).unwrap();
     }
 
