@@ -97,6 +97,9 @@ enum Command {
         /// Also list claims that no other agent has reviewed
         #[arg(long)]
         review: bool,
+        /// Also fail if something is missing or if a test was not run. For a check in CI that ends the work
+        #[arg(long, conflicts_with = "hook")]
+        complete: bool,
         /// First wait up to this many seconds for a file in the folder to change
         #[arg(long, default_value_t = 0)]
         wait: u64,
@@ -236,7 +239,7 @@ fn main() -> Result<ExitCode> {
                 println!("Created {}. Tell your agents to read it.", guide.display());
             }
         }
-        Command::Check { dir, rules, review, wait, json, report, hook } => {
+        Command::Check { dir, rules, review, complete, wait, json, report, hook } => {
             let (before, end) = (snapshot(&dir)?, Instant::now() + Duration::from_secs(wait));
             while Instant::now() < end && snapshot(&dir)? == before {
                 std::thread::sleep(Duration::from_millis(500));
@@ -247,7 +250,7 @@ fn main() -> Result<ExitCode> {
                 let mut file = file.with_context(|| format!("cannot open {}", path.display()))?;
                 file.write_all(report::report(&audit).as_bytes())?;
             }
-            let Audit { puzzle, unseen, skipped, weak, notes, .. } = audit;
+            let Audit { puzzle, unseen, skipped, weak, fixed, notes, .. } = audit;
             if hook {
                 if puzzle.problems.is_empty() && unseen.is_empty() {
                     return Ok(ExitCode::SUCCESS);
@@ -260,19 +263,22 @@ fn main() -> Result<ExitCode> {
                 ));
             }
             let gaps = puzzle.gaps(review);
-            let failed = !puzzle.problems.is_empty() || !unseen.is_empty();
+            let wrong = !puzzle.problems.is_empty() || !unseen.is_empty();
+            let open = complete && !(gaps.is_empty() && skipped.is_empty());
+            let failed = wrong || open;
             if json {
                 let pairs = |list: &[(String, String)], key: &str| -> Vec<Value> {
                     list.iter().map(|(name, what)| json!({"piece": name, key: what})).collect()
                 };
                 let out = json!({
                     "ok": !failed,
-                    "complete": !failed && gaps.is_empty(),
+                    "complete": !wrong && gaps.is_empty(),
                     "mistakes": pairs(&puzzle.problems, "problem"),
                     "missing": gaps.iter().map(ToString::to_string).collect::<Vec<_>>(),
                     "unseen": unseen,
                     "not_run": pairs(&skipped, "command"),
                     "weak": pairs(&weak, "command"),
+                    "fixed": pairs(&fixed, "command"),
                     "dated": pairs(&puzzle.dated, "what"),
                     "notes": notes,
                     "pieces": puzzle.pieces.len(),
@@ -296,6 +302,9 @@ fn main() -> Result<ExitCode> {
             for (name, command) in &weak {
                 println!("weak     {name}: `{command}` also passes without the change");
             }
+            for (name, command) in &fixed {
+                println!("fixed    {name}: `{command}` no longer succeeds, so the bug is gone");
+            }
             for (name, what) in puzzle.dated.iter().collect::<BTreeSet<_>>() {
                 println!("dated    {name} {what}");
             }
@@ -303,6 +312,9 @@ fn main() -> Result<ExitCode> {
                 println!("note     {note}");
             }
             println!("{} quotes found in their files", puzzle.quotes);
+            if open {
+                println!("not complete: {} missing, {} not run", gaps.len(), skipped.len());
+            }
             if failed {
                 return Ok(ExitCode::FAILURE);
             }

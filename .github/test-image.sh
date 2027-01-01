@@ -28,6 +28,8 @@ printf -- '---\nby: ops\nintent: finding\nconfidence: high\n---\nI changed web.y
 git add . && git commit -qm piece
 result main -- puzzle
 [ $code = 0 ] || fail "an explained change"
+result main --complete -- puzzle
+[ $code = 1 ] && grep -q "lead must write a result for goal" /tmp/out || fail "work without a result"
 result no-such-branch
 [ $code = 2 ] || fail "a branch that is missing"
 git clone -q --depth 1 file:///tmp/p /tmp/shallow

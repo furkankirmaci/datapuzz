@@ -28,6 +28,9 @@ It runs `datapuzz check --strict` and compares with the commit where the change 
 `main` since then does not count. The exit code is 0 if all is well, 1 if the check found something, and 2 if it could
 not compare.
 
+To let only finished work through, add `--complete`. The check then fails too if a goal has no result, if an objection or
+a question is open, or if a test was not run.
+
 The image has no compilers or test tools. To run tests that pieces name, put the program into your own image:
 
 ```dockerfile

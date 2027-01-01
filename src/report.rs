@@ -42,13 +42,16 @@ fn evidence(p: &Piece, audit: &Audit) -> String {
     let wrong = audit.puzzle.problems.iter().any(|(n, _)| *n == p.name);
     let dated = audit.puzzle.dated.iter().filter(|(n, _)| *n == p.name).count();
     let quotes = count(&|b| matches!(b, Basis::Quote { .. })) - dated;
-    let passed = count(&|b| matches!(b, Basis::Test(c) if audit.passed.contains(c)));
-    let other = count(&|b| matches!(b, Basis::Test(c) if !audit.passed.contains(c)));
+    let fixed = |c: &String| audit.fixed.iter().any(|(n, f)| *n == p.name && f == c);
+    let gone = count(&|b| matches!(b, Basis::BugTest(c) if fixed(c)));
+    let passed = count(&|b| matches!(b, Basis::Test(c) | Basis::BugTest(c) if audit.passed.contains(c)));
+    let tests = count(&|b| matches!(b, Basis::Test(_) | Basis::BugTest(_)));
     let parts = [
         (quotes, if wrong { "quoted" } else { "quotes found" }),
         (dated, "quotes from older files"),
         (passed, "tests passed"),
-        (other, "tests without a pass"),
+        (gone, "tests of bugs that are gone"),
+        (tests - passed - gone, "tests without a pass"),
         (count(&|b| matches!(b, Basis::Inference(_))), "reasoning"),
         (count(&|b| matches!(b, Basis::Assumption(_))), "assumed"),
     ];

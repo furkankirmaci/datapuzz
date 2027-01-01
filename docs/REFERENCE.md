@@ -17,7 +17,7 @@ All commands and options of `datapuzz`. The [README](../README.md) explains what
 |---|---|
 | `datapuzz init [DIR] [--optional]` | Create the folder with the guide, and make agents use it |
 | `datapuzz run AUTHOR COMMAND` | Run an agent, and take over only what it says in pieces |
-| `datapuzz check [DIR] [--review] [--wait SECONDS]` | List mistakes and gaps, with `--review` also unreviewed claims. The exit code is 1 if there are mistakes or no pieces, so it works in CI |
+| `datapuzz check [DIR] [--review] [--wait SECONDS]` | List mistakes and gaps, with `--review` also unreviewed claims. The exit code is 1 if there are mistakes or no pieces, so it works in CI. With `--complete` it is also 1 if something is missing or a test was not run |
 | `datapuzz report [DIR]` | One page for people, as Markdown |
 | `datapuzz seal [DIR]` | Put new pieces into the record |
 | `datapuzz read [DIR]` | All current pieces at once, with what is in doubt first. Saves an agent from opening every file |
@@ -65,7 +65,7 @@ work is taken over only if
 
 - it wrote at least one piece, without mistakes and under its own name;
 - its new pieces name every file and folder that it created, changed or deleted. To quote a file that was there before
-  is not enough: the piece must say what changed;
+  is not enough: the piece must say what changed. Nor is a `task`, which only asks for it;
 - they also name files that only became executable, or no longer are. Windows does not have this;
 - nothing is hidden in the pieces, and it did not touch the pieces of others;
 - it did not touch the files that control agents and checks, or whatever else [your rules](#rules) protect.
@@ -109,14 +109,26 @@ datapuzz check puzzle --run "python -m pytest tests/test_cart.py" --tested --sig
   all have one.
 - **`--before REVISION`** does not count tests that also pass in that revision, so a test that always passes proves
   nothing. Use it when the claims are about a change.
+- **`--complete`** fails also if something is missing, such as a result or the end of an objection, or if a test was not
+  run. Use it where the work must be finished, such as before a merge. Every test that a current piece names must then be
+  allowed, with `--run` or by the rules with `--tests`. With `--strict`, those are the rules from before the change, so
+  allow a new command in an earlier change, or let agents name one that stays the same, such as `python -m pytest`.
 - **`--json`** prints the outcome for programs. **`--report FILE`** also adds the report for people to a file.
 - **`--signers FILE`** requires a signature on every piece. `datapuzz key code_reader ../reader.key` makes a private key
   and prints the line for the signers file. `datapuzz run --key` signs, or `datapuzz sign ../reader.key
   puzzle/fix.puzz.md`. The signatures are standard Ed25519.
 - **`--strict`** reports invisible characters, HTML, link titles, YAML comments and other text that a page does not show,
-  a puzzle folder that is a link, other files in it, and new or changed files and empty folders in the project that no new piece names. It needs
+  a puzzle folder that is a link, other files in it, and new or changed files and empty folders in the project that no new piece names. A `task` does not
+  count, because it only asks for a change. Before the first commit of a repository there is nothing to compare, so files
+  are not checked then. It needs
   git. With `--since REVISION` it also covers what was committed after that revision. For a branch,
   that is `$(git merge-base origin/main HEAD)`: with `origin/main` alone, what others did there would count too.
+
+A ``bug-test: `COMMAND` `` shows a bug, so it succeeds while the bug is there. If it no longer does, `check` runs it in
+the revision of `--before`, or else of `--since`, or else in the last commit. If it succeeds there, it is listed as
+`fixed` and backs its claim. If not, it is a mistake, unless the piece was in that revision already. Older pieces can have
+a `test:` in its place, which fails once the bug is fixed. Their author replaces them with a new piece that has a
+`bug-test:`.
 
 `datapuzz report` takes the same options and prints one page for people: the result, how it was reached, who objected,
 and what nobody verified.

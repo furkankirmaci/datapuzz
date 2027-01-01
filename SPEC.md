@@ -34,7 +34,8 @@ In Basis and Needs each line is an item, with or without `- `, and an indented l
   marks, and a remark can follow. The quote must be found in the file, where every run of whitespace counts as
   one space. `\"` in a quote also stands for `"`. One item can hold several quotes, as in `"A" and "B"`, with only `and`, `or`, `,`,
   `;` or `...` between them. `FILE` is a relative path inside the project, without `..`. ``test: `COMMAND` `` is a command that
-  succeeds, with exit code 0, if the claim holds. It is on one line. `assumption: TEXT` is not verified. Any
+  succeeds, with exit code 0, if the claim holds. It is on one line. ``bug-test: `COMMAND` `` is a
+  command that succeeds while a bug is there. `assumption: TEXT` is not verified. Any
   other item is reasoning, but one that starts with `source ` must be a quote.
 - **Needs:** `NAME: TEXT` or `NAME (FROM): TEXT`. `FROM` is the shape that the answer must have or, if no shape
   has that name, who is asked. Names are unique in the piece. `TEXT: TEXT` asks whoever the
@@ -69,8 +70,9 @@ these gaps:
 - **stale:** a live piece is based on a replaced one;
 - **unreviewed**, only if reviews are asked for: no live piece by another author agrees with, contradicts or is
   based on a live `shape`, `finding`, `decision` or `result`;
-- **no result:** the author of a live `task` without links has no live `result`, and no live piece that agrees with
-  one. Without such a task, any live `result` will do.
+- **no result:** the author of a live `task` without links has no live `result` for it, and no live piece that agrees
+  with one. A result is for a task if its links lead there, also through other pieces. One that leads to no such task is
+  for the task of its author, if there is only one. Without such a task, any live `result` will do.
 
 Authors whose names differ only in upper and lower case count as the same one for reviews and conflicts.
 
@@ -78,6 +80,9 @@ Authors whose names differ only in upper and lower case count as the same one fo
 
 A program runs a test only if a person allowed exactly that command. The current folder is then the one that
 quoted paths start from, and the shell is `sh`, or `cmd` on Windows. A test that fails is a mistake in the piece.
+
+A `bug-test` may also fail if it succeeds in the revision before the change, which is the last commit if no other is
+given, or if the piece was in that revision already. Otherwise it is a mistake too.
 
 ## Signatures
 
