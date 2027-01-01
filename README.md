@@ -13,7 +13,7 @@ were checked, and which were guessed.
 With datapuzz, agents leave files called *pieces*: short Markdown notes that say what an agent found, what that
 rests on and what is still open. The `datapuzz` command checks whether the evidence is real, and can stop agents
 whose work is not on record. See it in a [pull request](https://github.com/furkankirmaci/datapuzz-demo/pull/1) that
-failed without a piece, and passed with one. Free and open. Experimental, version 0.2.14.
+failed without a piece, and passed with one. Free and open. Experimental, version 0.2.15.
 
 ## What a piece looks like
 
@@ -416,7 +416,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      - uses: furkankirmaci/datapuzz@v0.2.14
+      - uses: furkankirmaci/datapuzz@v0.2.15
         with:
           folder: puzzle
 ```
