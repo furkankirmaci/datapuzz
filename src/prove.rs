@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 
-use crate::files::{git, has_link, inside, lend, mentions, old_file, packages, private_dir, take_back};
+use crate::files::{changed_lines, git, has_link, inside, lend, mentions, packages, private_dir, take_back};
 use crate::mutate::{is_text, mutants};
 use crate::piece::Basis;
 use crate::policy::Policy;
@@ -276,14 +276,10 @@ fn blind_proofs(
     let files: BTreeSet<&String> = proofs.iter().flat_map(|p| &p.files).filter(|f| !is_text(f)).collect();
     for file in &files {
         let Ok(text) = fs::read_to_string(root.join(file)) else { continue };
-        let old = old_file(root, revision, file).ok().flatten().unwrap_or_default();
-        let old: BTreeSet<&str> = old.lines().map(str::trim).collect();
-        let numbered = || text.lines().enumerate().map(|(i, l)| (i + 1, l.trim()));
-        let mut lines: BTreeSet<usize> =
-            numbered().filter(|(_, l)| !old.contains(l)).map(|(i, _)| i).collect();
+        let mut lines = changed_lines(root, revision, file, &text);
         let new = |p: &&&Sound| p.files.contains(*file) && fresh.contains(p.piece);
         if lines.is_empty() && proofs.iter().any(|p| new(&p)) {
-            lines = numbered().map(|(i, _)| i).collect();
+            lines = (1..=text.lines().count()).collect();
         }
         let most = (CHANGES / files.len()).max(2);
         let all = mutants(file, &text, &lines, usize::MAX);
