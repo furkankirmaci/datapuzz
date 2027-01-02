@@ -305,15 +305,19 @@ fn blind_proofs(
     let mut asked: Vec<(&Sound, &str, Question)> = Vec::new();
     let mut lines_in_all = 0;
     let mut changes = Vec::new();
-    let files: BTreeSet<&String> = proofs.iter().flat_map(|p| &p.files).filter(|f| !is_text(f)).collect();
-    for file in &files {
-        let Ok(text) = fs::read_to_string(root.join(file)) else { continue };
-        let mut lines = changed_lines(root, revision, file, &text);
+    let names: BTreeSet<&String> = proofs.iter().flat_map(|p| &p.files).filter(|f| !is_text(f)).collect();
+    let files: Vec<_> =
+        names.into_iter().filter_map(|f| Some((f, fs::read_to_string(root.join(f)).ok()?))).collect();
+    // Without one of its checks a test still passes, so breaks of it tell nothing.
+    let breakable = |file: &str, text: &str| !crate::changes::is_test(file, text);
+    let count = files.iter().filter(|(f, text)| breakable(f, text)).count();
+    for (file, text) in &files {
+        let mut lines = changed_lines(root, revision, file, text);
         let new = |p: &&&Sound| p.files.contains(*file) && fresh.contains(p.piece);
         if lines.is_empty() && proofs.iter().any(|p| new(&p)) {
             lines = (1..=text.lines().count()).collect();
         }
-        let mut all = questions(file, &text, &lines);
+        let mut all = questions(file, text, &lines);
         all.retain(|q| policy.questions || q.sure());
         if let Some(p) = proofs.iter().find(|p| !all.is_empty() && new(p)) {
             let tests = tests(root, puzzle, p.piece, file)?;
@@ -335,10 +339,13 @@ fn blind_proofs(
                 }
             }
         }
-        let most = (CHANGES / files.len()).max(2);
-        let all = mutants(file, &text, &lines, usize::MAX);
+        if !breakable(file, text) {
+            continue;
+        }
+        let most = (CHANGES / count).max(2);
+        let all = mutants(file, text, &lines, usize::MAX);
         lines_in_all += all.iter().map(|m| m.line).collect::<BTreeSet<_>>().len();
-        changes.extend(mutants(file, &text, &lines, most).into_iter().map(|m| (file.as_str(), m)));
+        changes.extend(mutants(file, text, &lines, most).into_iter().map(|m| (file.as_str(), m)));
     }
     ask(puzzle, fresh, &asked, root, out)?;
     if changes.is_empty() {
@@ -732,6 +739,12 @@ mod tests {
         );
         assert!(a.proven()[0].2.is_some());
         assert!(crate::report::report(&a).contains("**1 of 1 proven, 1 possible weak spot**"));
+        // A test that the piece quotes is no code that needs a proof.
+        fs::create_dir(root.join("tests")).unwrap();
+        fs::write(root.join("tests/a.py"), "x = 7\nassert x == 7\n").unwrap();
+        let a = look(&[one.clone(), format!("{three}`\n- source tests/a.py: \"x = 7\"\n- because `x")]);
+        assert_eq!(a.puzzle.problems.len(), 1, "{:?}", a.puzzle.problems);
+        assert!(a.puzzle.problems[0].1.starts_with("a.py:2: ") && a.unnoticed == 1);
         // A reason settles it, and a person sees the reason. It is about this line only.
         let with = |why: &str| {
             let a = look(&[one.clone(), format!("{three}`\n{why}\n- because `x")]);

@@ -156,7 +156,7 @@ impl Change {
 
 /// Whether a file is a test: it is in a folder for tests, or has the name of one and tests something. So `src/latest.py` is
 /// none, and neither is `src/test_mode.py` if it only has code.
-fn is_test(path: &str, text: &str) -> bool {
+pub(crate) fn is_test(path: &str, text: &str) -> bool {
     let folders = ["test", "tests", "__tests__", "spec", "specs", "testdata", "fixtures"];
     if path.rsplit('/').skip(1).any(|f| folders.contains(&f.to_ascii_lowercase().as_str())) {
         return true;
