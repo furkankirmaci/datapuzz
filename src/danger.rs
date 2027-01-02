@@ -3,7 +3,7 @@
 
 use crate::ask::{Kind, inside, varies};
 use crate::given::harms;
-use crate::mutate::is_script;
+use crate::mutate::{bare, is_script};
 
 /// The last name in `a.b.name`, in small letters.
 fn last_name(s: &str) -> String {
@@ -76,6 +76,35 @@ fn query(line: &str, values: &[(&str, &str)], in_text: bool) -> bool {
                 end.ends_with(['=', '<', '>']) || end.ends_with(" like") || end.ends_with("values");
             here && raw(value) && (quoted || compared)
         })
+}
+
+/// Whether a name got its value in the lines before from something that was made safe there, such as `escape(a)`, or from a text
+/// with tags, where each value in it was looked at on its own line. `before` ends with the line that uses the name.
+fn made_safe(name: &str, before: &[&str], python: bool) -> bool {
+    let safe = |v: &str| {
+        let low = v.to_ascii_lowercase().replace("unescape", "");
+        has(&low, &["escape", "sanitize", "bleach.", "quote("]) && low.contains('(')
+    };
+    let tags = |v: &str| {
+        let text = v.trim_start_matches(['(', 'f']);
+        let starts = text.starts_with(['"', '\'', '`']);
+        let empty = ["\"\"", "''", "``"].contains(&text.trim_end_matches(';'));
+        let parts = put_in(v, &bare(v, python), python, false);
+        let looked = parts.iter().all(|(_, part)| safe(part) || !part.contains('('));
+        starts && (empty || text[1..].starts_with('<') && looked && !has(v, &[".join(", ".format("]))
+    };
+    let deep = |l: &str| l.len() - l.trim_start().len();
+    let Some((line, before)) = before.split_last() else { return false };
+    let gets = |l: &&&str| {
+        let start = ["const ", "let ", "var "].iter().fold(l.trim_start(), |l, w| l.trim_start_matches(w));
+        let rest = start.strip_prefix(name)?;
+        let value = rest.strip_prefix(" = ").or_else(|| rest.strip_prefix(" += "))?.trim();
+        Some((deep(l), rest.starts_with(" += "), safe(value) || tags(value)))
+    };
+    let all: Vec<(usize, bool, bool)> = before.iter().filter_map(|l| gets(&l)).collect();
+    // What comes before the last value that it gets in any case does not matter.
+    let from = all.iter().rposition(|(d, more, _)| *d <= deep(line) && !more);
+    from.is_some_and(|from| all[from..].iter().all(|(_, _, good)| *good))
 }
 
 fn page(line: &str, values: &[(&str, &str)], whole: &str) -> bool {
@@ -318,7 +347,10 @@ pub fn dangers(
     if query(line, &values, in_text) {
         out.push(Kind::Built);
     }
-    if page(line, &values, text) {
+    let at = whole.iter().position(|l| std::ptr::eq(*l, line)).map_or(whole.len(), |i| i + 1);
+    let shown: Vec<_> =
+        values.iter().copied().filter(|(_, v)| !made_safe(v.trim(), &whole[..at], python)).collect();
+    if page(line, &shown, text) {
         out.push(Kind::Page);
     }
     if in_text {
@@ -469,6 +501,37 @@ mod tests {
             let found = find(file, line);
             let same = matches!(found[..], [k] if k == kind || matches!((k, kind), (Kind::Wrong(_), Kind::Wrong(_))));
             assert!(same, "{line}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn what_was_escaped_before_is_safe() {
+        let pages = |body: &str| {
+            let text = format!("def f(a, b):\n{body}");
+            let all: Vec<&str> = text.lines().collect();
+            let line = all[all.len() - 1];
+            !dangers("a.py", line, &bare(line, true), &all, "", &text, false).is_empty()
+        };
+        for body in [
+            "    n = escape(a)\n    return f\"<p>{n}</p>\"",
+            "    n = \"<i>\" + escape(a) + \"</i>\"\n    if b:\n        n = f\"<b>{n}</b>\"\n    return \"<p>\" + n + \"</p>\"",
+            "    n = a\n    n = html.escape(n)\n    return f\"<p>{n}</p>\"",
+            "    n = \"<br>\".join(escape(c) for c in a)\n    return f\"<p>{n}</p>\"",
+            "    n = \"\"\n    for c in a:\n        n += f\"<li>{escape(c)}</li>\"\n    return f\"<ul>{n}</ul>\"",
+        ] {
+            assert!(!pages(body), "{body}");
+        }
+        for body in [
+            "    n = a\n    return f\"<p>{n}</p>\"",
+            "    n = a\n    if b:\n        n = escape(n)\n    return f\"<p>{n}</p>\"",
+            "    n = escape(a)\n    n = a\n    return f\"<p>{n}</p>\"",
+            "    n = escape(a)\n    n += b\n    return f\"<p>{n}</p>\"",
+            "    n = unescape(a)\n    return f\"<p>{n}</p>\"",
+            "    n = a.replace(\"x\", \"<br>\")\n    return f\"<p>{n}</p>\"",
+            "    n = \"<br>\".join(a)\n    return f\"<p>{n}</p>\"",
+            "    return f\"<p>{n}</p>\"\n    n = escape(a)\n    return f\"<p>{a}</p>\"",
+        ] {
+            assert!(pages(body), "{body}");
         }
     }
 
