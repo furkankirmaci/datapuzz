@@ -6,7 +6,24 @@ on:
 permissions:
   contents: read
 jobs:
+  # Against mistakes. Somebody who may push can also change this file, so only a rule for tags in the settings stops them.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # All branches, to see whether main has the commit.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag must be the version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: The commit must be in main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main && exit 0
+          echo "::error::$GITHUB_REF_NAME is not on a commit of main. Merge it first, then set the tag again"
+          exit 1
   build:
+    needs: check
     strategy:
       matrix:
         include:
@@ -23,8 +40,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: The tag must be the version
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add "$TARGET"
       - run: cargo test --locked
       - run: cargo build --locked --release --target "$TARGET"
