@@ -71,7 +71,8 @@ these gaps:
 
 - **hole:** no live piece answers a need of a live piece. An answer to an older version still counts;
 - **conflict:** a live piece contradicts a live piece, and no live `decision` by a third author is based on both;
-- **stale:** a live piece is based on a replaced one;
+- **stale:** a live piece is based on a replaced one. Not if the replacement is based on this piece, and the replaced one on an
+  older version of it: then it only followed;
 - **unreviewed**, only if reviews are asked for: no live piece by another author agrees with, contradicts or is
   based on a live `shape`, `finding`, `decision` or `result`;
 - **no result:** the author of a live `task` without links has no live `result` for it, and no live piece that agrees

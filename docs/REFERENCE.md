@@ -173,6 +173,7 @@ task of somebody else.
   `@login_required` is gone, or an error that the code swallows is thrown,
 - or if all proofs of its piece also pass when the code is broken. datapuzz breaks up to 256 changed lines in copies, for
   about half a minute, and some of them in small ways, such as `<` instead of `<=`.
+  Lines of tests are left out, also if a piece quotes them.
 
 git tells which lines changed. So a new line counts even if the same text stands elsewhere in the file, and so does a line that
 moved. Other spaces alone are no change.

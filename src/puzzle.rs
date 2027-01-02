@@ -443,6 +443,26 @@ impl Puzzle {
         seen
     }
 
+    /// Whether `new` only brought `old` up to date with `piece`. Then `piece` need not be updated for it. Otherwise two
+    /// pieces that build on each other would ask for updates without end.
+    fn follows(&self, piece: &Piece, old: &str, new: &str) -> bool {
+        let before = self.ground(old);
+        let was = |name: &&str| *name != piece.name && self.newest(name) == piece.name;
+        self.replacement(new).is_none()
+            && self.ground(new).contains(piece.name.as_str())
+            && !before.contains(piece.name.as_str())
+            && before.iter().any(was)
+    }
+
+    /// What a piece is based on, also through others, in the versions that their authors named.
+    fn ground<'a>(&'a self, name: &'a str) -> BTreeSet<&'a str> {
+        let (mut seen, mut open) = (BTreeSet::new(), vec![name]);
+        while let Some(piece) = open.pop().and_then(|n| self.pieces.get(n)) {
+            open.extend(piece.targets(Rel::BasedOn).filter(|n| seen.insert(*n)));
+        }
+        seen
+    }
+
     /// Whoever gave the work says when it is done: the author of each task that comes from no other piece writes a
     /// result for it, or agrees with one. An old result does not end a new task, so its links must lead to the task.
     /// Without any such link it still counts if its author gave only one task, as there is no doubt then.
@@ -509,7 +529,8 @@ impl Puzzle {
             }
         }
         for piece in self.live() {
-            for on in piece.targets(Rel::BasedOn).filter(|n| self.replacement(n).is_some()) {
+            let old = |n: &&str| self.replacement(n).is_some_and(|next| !self.follows(piece, n, next));
+            for on in piece.targets(Rel::BasedOn).filter(old) {
                 out.push(Gap::Stale { piece, on, newest: self.newest(on) });
             }
         }
@@ -782,6 +803,33 @@ mod tests {
         let left = gaps(&puzzle(&files));
         assert!(left[0].contains("lead must update end") && left[1].contains("review fix-2"), "{left:?}");
         assert_eq!(left.len(), 2);
+    }
+
+    #[test]
+    fn updates_of_pieces_that_build_on_each_other_end() {
+        let make =
+            |by: &str, links: &str| piece(&format!("by: {by}\nintent: finding\nconfidence: low{links}"));
+        let mut files = vec![
+            ("code", make("ann", "")),
+            ("rule", make("bob", "\nbased_on: code")),
+            ("code-2", make("ann", "\nbased_on: rule\nreplaces: code")),
+        ];
+        let stale = |files: &[(&str, String)]| -> Vec<String> {
+            let p = puzzle(&files.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>());
+            let gaps = p.gaps(false).iter().map(ToString::to_string).collect::<Vec<_>>();
+            gaps.into_iter().filter(|g| g.contains("must update")).collect()
+        };
+        // The rule was made for the old code. Once it is about the new one, the code need not change again.
+        let left = stale(&files);
+        assert!(left.len() == 1 && left[0].starts_with("bob must update rule:"), "{left:?}");
+        files.push(("rule-2", make("bob", "\nbased_on: code-2\nreplaces: rule")));
+        assert_eq!(stale(&files), [""; 0]);
+        // A rule that changes for another reason is news for the code.
+        files.push(("rule-3", make("bob", "\nbased_on: code-2\nreplaces: rule-2")));
+        let left = stale(&files);
+        assert!(left.len() == 1 && left[0].starts_with("ann must update code-2:"), "{left:?}");
+        files.push(("code-3", make("ann", "\nbased_on: rule-3\nreplaces: code-2")));
+        assert_eq!(stale(&files), [""; 0]);
     }
 
     #[test]
