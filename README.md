@@ -390,6 +390,9 @@ mistake  fix: shop.yaml is unproven: no piece with a proof quotes it. Correct th
   `1 excused without proof`. Any reason is accepted, so read them.
 - **Every changed file needs a proof,** except tests, lock files and plain text. A page with a changed script needs one too, and so
   does a file that only has the name of a test.
+- **Code that is dangerous almost every time is a mistake,** such as a query put together from text, or a file that is opened
+  because a web request names it. `--prove` looks for it in changed Python and JavaScript, and the agent corrects it or gives a
+  reason. [See what it knows](docs/REFERENCE.md#dangerous-code).
 - **For code where a mistake is expensive,** [turn on more](docs/REFERENCE.md#more-checks-with---prove): run ruff or eslint, ask for hard
   inputs such as a name with a quote for an SQL query, or for proofs by a second author. Each costs the agents more work.
 - **Keep proofs short.** One that takes longer than 10 seconds, without the time to build, cannot be looked at closely, and

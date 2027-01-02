@@ -17,9 +17,11 @@
 pub mod ask;
 pub mod audit;
 pub mod changes;
+pub(crate) mod danger;
 pub mod enforce;
 pub mod files;
 pub mod gate;
+pub(crate) mod given;
 pub mod hidden;
 pub mod hook;
 pub mod mutate;

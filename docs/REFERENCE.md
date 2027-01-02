@@ -186,10 +186,28 @@ can be none, write `- unproven conf.yaml: REASON`. Tests, lock files, plain text
 A page with a changed script counts as code. If there was no time for all lines, the last line says so, as in
 `90 changed lines not tried`, and `--json` has the number as `untried`.
 
+#### Dangerous code
+
+`--prove` also looks at changed lines of Python and JavaScript for code that is wrong almost every time. This is a mistake, and
+needs no setting:
+
+| Code | Examples |
+|---|---|
+| Text that becomes code, a query or a page | `eval(text)`, `pickle.loads`, `shell=True`, ``f"select ... '{name}'"``, `f"<p>{name}</p>"` |
+| A value from a request or from `input()` that nobody looked at | It names a file to open, an address to fetch or to send people to, a pattern, or a part of a query |
+| Secrets | A password in the code, a token from `random`, MD5 for a password, `==` for a signature |
+| Protection that is off or weak | `verify=False`, DES or ECB, a fixed start value, `debug=True`, a session cookie without `httponly` |
+| Others | `host.endswith(domain)`, `mktemp`, `forEach(async ...)`, `tarfile` without `filter` |
+
+It follows a value only inside of one function, and goes by names and words. So it misses a lot, and a scanner under `scan` finds
+more kinds. If the code is right all the same, write `- unproven src/users.py:12: REASON`. For a query, a page and the name of a
+computer you can also prove it, as in `- tried src/users.py:12: "x' or '1'='1"`. A reason for the whole file does not count here.
+
 A note lists conditions, errors and assertions that the change took out of a file. No proof can tell if that is right.
 
 If only some breaks of a line go unnoticed, a note names them, as in ``src/cart.py:3: no proof notices if `return 0` becomes
-`return 1` ``. Such a case is missing in the proofs, or makes no difference. Notes are not mistakes.
+`return 1` ``. Such a case is missing in the proofs, or makes no difference. Notes are not mistakes, but with
+`"questions": true` these are.
 The last lines count the lines with unnoticed breaks, as in `2 of 2 requirements proven, 4 possible weak spots`, and `--json` has the numbers as `unnoticed` and `excused`.
 
 A proof that takes longer than 5 minutes is stopped and counts as failed. Set another limit with `timeout` in the
@@ -303,12 +321,23 @@ is more work for the agent:
 | `startswith` with a variable | A value that only starts the same |
 | `except`, `catch`, `async` or `await` | A call that fails, also with an error that the code does not expect |
 | `.sort()` in JavaScript | Numbers of different length, such as 9 and 10 |
+| `/ len(a)`, `a[0]`, `max(a)`, `reduce` without a start | Something empty |
+| `re.match`, `re.search` or `.test()` that decides | Text with more before and after, and a line break at its end |
+| `parseInt`, `parseFloat`, `Number` | Text such as `3x`, `1.5` or `-1` |
+| A function for a user that reads, changes or deletes something | What belongs to somebody else |
+| Leaving out a field such as `password` | A field that nobody thought of |
+| A header | A value with a line break in it |
+| Replacing `<` by `&lt;` | Each of `&`, `<`, `>`, `"` and `'` |
+| The ending of a file name | `a.png.exe`, and a name without an ending |
+| Dates that are counted or read | 29 February, the last day of a month, another time zone |
+| Taking from one place and adding to another | A call that fails after the first half |
+| `next.startsWith('/')` | `//example.com` |
 | `def f(a=[])` | Two calls one after the other |
 | A function that computes with a loop, or calls itself | Many inputs, compared with a second, simpler way to the answer |
 
 Add the input to a proof, and name it in Basis as it stands there: `- tried src/users.py:12: "x' or '1'='1"`. datapuzz looks
 whether the text is in the proof or in a test and fits the question, but not whether the proof does the right thing with it. If a
-test already loops over many inputs, nothing has to be written. Where the question makes no sense, write
+test already loops over many inputs, or tries something empty, nothing has to be written. Where the question makes no sense, write
 `- unproven src/users.py:12: REASON`.
 
 ### Agents in check --strict

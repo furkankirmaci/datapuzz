@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 
-use crate::ask::questions;
+use crate::ask::{Question, questions};
 use crate::files::{changed_lines, git, has_link, inside, lend, mentions, packages, private_dir, take_back};
 use crate::mutate::{comment, is_text, mutants, own_tests};
 use crate::piece::Basis;
@@ -302,7 +302,7 @@ fn blind_proofs(
         let why = "its proof takes longer than 10 seconds, so nobody can see if it notices broken code";
         out.unclear.extend(p.files.iter().map(|f| (f.clone(), why)));
     }
-    let mut asked: Vec<(&Sound, &str, usize, String)> = Vec::new();
+    let mut asked: Vec<(&Sound, &str, Question)> = Vec::new();
     let mut lines_in_all = 0;
     let mut changes = Vec::new();
     let files: BTreeSet<&String> = proofs.iter().flat_map(|p| &p.files).filter(|f| !is_text(f)).collect();
@@ -313,9 +313,11 @@ fn blind_proofs(
         if lines.is_empty() && proofs.iter().any(|p| new(&p)) {
             lines = (1..=text.lines().count()).collect();
         }
-        if let Some(p) = proofs.iter().find(|p| policy.questions && new(p)) {
+        let mut all = questions(file, &text, &lines);
+        all.retain(|q| policy.questions || q.sure());
+        if let Some(p) = proofs.iter().find(|p| !all.is_empty() && new(p)) {
             let tests = tests(root, puzzle, p.piece, file)?;
-            for q in questions(file, &text, &lines) {
+            for q in all {
                 let place = format!("{file}:{}", q.line);
                 let inputs = said(puzzle, fresh, "tried ", &place);
                 let inputs: Vec<&str> = inputs
@@ -323,8 +325,13 @@ fn blind_proofs(
                     .filter_map(|(_, i)| i.trim().strip_prefix('"')?.strip_suffix('"'))
                     .collect();
                 let seen = tests.iter().any(|t| q.seen(t));
-                if !seen && !inputs.iter().any(|i| q.fits(i) && tests.iter().any(|t| t.contains(i))) {
-                    asked.push((p, file, q.line, q.ask().into()));
+                if !seen
+                    && !inputs
+                        .iter()
+                        .filter(|_| q.takes_input())
+                        .any(|i| q.fits(i) && tests.iter().any(|t| t.contains(i)))
+                {
+                    asked.push((p, file, q));
                 }
             }
         }
@@ -449,7 +456,8 @@ fn blind_proofs(
         if !good.any(|(_, n)| *n) {
             let (unnoticed, unseen) = lines.entry((file, change.line)).or_default();
             unnoticed.push(change.says());
-            *unseen |= change.strong;
+            // Right code often does the same after a small change, so only those who want hard questions have to answer.
+            *unseen |= change.strong || policy.questions;
         }
     }
     let mut more = Vec::new();
@@ -514,20 +522,40 @@ fn tests(root: &Path, puzzle: &Puzzle, piece: &str, code: &str) -> Result<Vec<St
 fn ask(
     puzzle: &Puzzle,
     fresh: &BTreeSet<String>,
-    asked: &[(&Sound, &str, usize, String)],
+    asked: &[(&Sound, &str, Question)],
     root: &Path,
     out: &mut Found,
 ) -> Result<()> {
-    for (p, file, line, what) in asked {
+    for (p, file, q) in asked {
+        let (line, what) = (q.line, q.ask());
         let place = format!("{file}:{line}");
-        if let Some((piece, why)) = excuse(puzzle, fresh, &place).or_else(|| excuse(puzzle, fresh, file)) {
+        // A reason for the whole file is about its proofs, and not about code that is wrong.
+        let reason = excuse(puzzle, fresh, &place);
+        if let Some((piece, why)) = reason.or_else(|| excuse(puzzle, fresh, file).filter(|_| !q.sure())) {
             out.excused += 1;
-            out.notes.push(format!("{place}: no proof is known to try {what}. {piece} says: {why}"));
+            out.notes.push(if q.sure() {
+                format!("{place}: this {}. {piece} says: {why}", q.danger())
+            } else {
+                format!("{place}: no proof is known to try {what}. {piece} says: {why}")
+            });
             continue;
         }
         let text = fs::read_to_string(root.join(file))?;
         let code = text.lines().nth(line - 1).unwrap_or_default().trim();
-        let hint = if out.open.iter().any(|(name, _)| name == p.piece) {
+        if q.sure() {
+            let tried = if q.takes_input() {
+                format!("prove {what} and write `- tried {place}: \"INPUT\"`, or ")
+            } else {
+                String::new()
+            };
+            out.spots += 1;
+            out.open.push((
+                p.piece.clone(),
+                format!("{place}: `{code}` {}. If it is right all the same, {tried}write `- unproven {place}: REASON`", q.danger()),
+            ));
+            continue;
+        }
+        let hint = if out.open.iter().any(|(name, t)| name == p.piece && t.contains("Add it to a proof")) {
             String::new()
         } else {
             format!(
