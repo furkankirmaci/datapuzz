@@ -184,6 +184,28 @@ pub fn audit(dir: &Path, root: Option<&Path>, rules: &Rules) -> Result<Audit> {
             .filter(|p| out.puzzle.record.of(&p.name).is_none() || !is_from(dir, base, revision, &p.name))
             .map(|p| p.name.clone())
             .collect();
+        // A piece that explains this change must fit its end, although it was recorded on the way.
+        let explains =
+            |n: &&String| out.puzzle.pieces[*n].basis.iter().any(|b| matches!(b, Basis::Proof { .. }));
+        let mut lost = Vec::new();
+        for name in fresh.iter().filter(explains) {
+            // What was never there is a mistake already, and not dated.
+            let dated = |file: &str| {
+                let says = format!("quotes '{file}'");
+                out.puzzle.dated.iter().any(|(n, what)| n == name && what.starts_with(&says))
+            };
+            let before = |file: &str| if dated(file) { old_file(base, revision, file) } else { Ok(None) };
+            for (file, quote) in out.puzzle.lost_quotes(name, &before)? {
+                if dated(file) {
+                    let text = format!(
+                        "'{file}' no longer contains: {quote}. If that is right, quote what is there now, in a new piece \
+                         that replaces this one if it is recorded"
+                    );
+                    lost.push((name.clone(), text));
+                }
+            }
+        }
+        out.puzzle.problems.extend(lost);
         let found = empty_proofs(&out.puzzle, &fresh, &ran, base, revision, &unread)?;
         for (name, command, _) in &found.empty {
             out.empty.insert((name.clone(), command.clone()));
@@ -840,6 +862,54 @@ mod tests {
         fs::remove_file(dir.join("a.puzz.md.sig")).unwrap();
         seal(&dir, Some(&root)).unwrap();
         assert_eq!(wrong(Some("ann")).0, ["a"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_new_piece_fits_the_end_of_the_change() {
+        let root = std::env::temp_dir().join(format!("datapuzz-lost-{}", std::process::id()));
+        let dir = root.join("p");
+        fs::create_dir_all(&dir).unwrap();
+        let commit = || {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"];
+            git(&root, &["add", "."]).unwrap();
+            git(&root, &[&who[..], &["commit", "-qm", "x"]].concat()).unwrap();
+        };
+        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+        let piece = |name: &str, head: &str, quote: &str, basis: &str| {
+            let text = format!(
+                "---\nby: a\nintent: finding\nconfidence: low\n{head}\n---\na.py\n## Must\n- m: x\n## Basis\n- source a.py: \"{quote}\"\n{basis}"
+            );
+            write(&format!("p/{name}.puzz.md"), &text);
+        };
+        let lost = |since: &str| {
+            let rules = Rules { since: Some(since.into()), prove: true, ..Rules::default() };
+            let all = audit(&dir, Some(&root), &rules).unwrap().puzzle.problems;
+            let names = all.into_iter().filter(|(_, t)| t.contains("no longer contains")).map(|(n, _)| n);
+            names.collect::<Vec<_>>()
+        };
+        let proof = "- proof m: `git --version`\n";
+        git(&root, &["init", "-q"]).unwrap();
+        write("a.py", "old = 1\n");
+        write("p/README.md", include_str!("../GUIDE.md"));
+        commit();
+        write("a.py", "new = 1\nsafe = 2\n");
+        piece("first", "", "safe = 2", proof);
+        // What the change removes can be quoted, and a finding without a proof stays as it was.
+        piece("gone", "", "old = 1", proof);
+        piece("seen", "", "safe = 2", "");
+        seal(&dir, Some(&root)).unwrap();
+        commit();
+        assert!(lost("HEAD~1").is_empty());
+        write("a.py", "new = 1\n");
+        commit();
+        assert_eq!(lost("HEAD~2"), ["first"]);
+        // For a later change it is an old piece.
+        assert!(lost("HEAD~1").is_empty());
+        piece("second", "replaces: first", "new = 1", proof);
+        seal(&dir, Some(&root)).unwrap();
+        commit();
+        assert!(lost("HEAD~3").is_empty());
         fs::remove_dir_all(&root).unwrap();
     }
 

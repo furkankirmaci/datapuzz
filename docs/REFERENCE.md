@@ -361,7 +361,8 @@ has the hash of the line before, of the piece and of the files that it quotes. S
 
 - a recorded piece was changed or removed. To correct one, write a new piece that `replaces` it;
 - a quoted file has changed since. The claim is then marked as dated, not as wrong. The same goes for a new piece whose
-  quote is still in the last commit, because another agent may already have fixed the line.
+  quote is still in the last commit, because another agent may already have fixed the line. But with `--prove`, a piece with
+  proofs that is new in the change must fit its end: a quote that is neither there nor in the state before is a mistake.
 
 Someone could still write a whole new record. `--strict` compares it with the one in git, and `seal` prints a `head`
 that you can keep elsewhere.
