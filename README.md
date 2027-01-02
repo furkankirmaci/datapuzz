@@ -507,6 +507,9 @@ is on the summary page of the run. Make the check required for the main branch, 
 a person approve changes in `.github/`. [action.yml](action.yml) lists the other inputs, such as `tests`, or `complete`
 to fail also if a goal has no result or an objection is open.
 
+If the repository has a merge queue, add `merge_group` to `on` and set `fetch-depth: 0`. For other events, such as `push`, set
+`since` to what the change is compared with. Otherwise only the pieces are checked, not the changed files.
+
 With the tag of a release, as above, the action downloads the program and compares it with the checksum of the release.
 With a commit or a branch in its place it builds the program from that source, which takes longer.
 
