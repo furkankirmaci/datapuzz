@@ -325,6 +325,25 @@ impl Puzzle {
             && self.before.get(file).is_some_and(|t| has_quote(t, quote))
     }
 
+    /// The quotes of a piece that are neither in their file now nor in what it was `before` the change, as (file, quote).
+    pub(crate) fn lost_quotes(
+        &self,
+        name: &str,
+        before: &dyn Fn(&str) -> Result<Option<String>>,
+    ) -> Result<Vec<(&str, &str)>> {
+        let mut out = Vec::new();
+        for b in self.pieces.get(name).into_iter().flat_map(|p| &p.basis) {
+            let Basis::Quote { file, quote, .. } = b else { continue };
+            let now = self.sources.get(file).and_then(Option::as_ref);
+            if !now.is_some_and(|t| has_quote(t, quote))
+                && !before(file)?.is_some_and(|t| has_quote(&t, quote))
+            {
+                out.push((file.as_str(), quote.as_str()));
+            }
+        }
+        Ok(out)
+    }
+
     /// A recorded piece was checked when it was recorded, and a new one can quote what was there before
     /// the change. If the file has changed since, the quote is not wrong but from an older version.
     fn check_quotes(&self, piece: &Piece, dated: &mut Vec<(String, String)>) -> Vec<String> {
