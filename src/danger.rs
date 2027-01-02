@@ -186,6 +186,7 @@ fn guess(code: &str, python: bool, whole: &str) -> bool {
             "random.random(",
             "random.sample(",
             "random.randrange(",
+            "random.getrandbits(",
         ]
         .iter()
         .any(|w| calls(code, w).next().is_some())
@@ -483,6 +484,7 @@ mod tests {
             ("a.py", "return \"tar \" + shlex.quote(a) + \" \" + b", Kind::Wrong("")),
             ("a.py", "reset_token = random.randint(0, 9)", Kind::Wrong("")),
             ("a.js", "const sessionId = Math.random()", Kind::Wrong("")),
+            ("a.py", "token = str(random.getrandbits(128))", Kind::Wrong("")),
             ("a.py", "return hashlib.md5(password.encode())", Kind::Wrong("")),
             ("a.py", "requests.get(url, verify=False)", Kind::Wrong("")),
             ("a.py", "return signature == expected", Kind::Wrong("")),
@@ -552,6 +554,7 @@ mod tests {
             ("a.py", "return yaml.load(data, Loader=yaml.SafeLoader)"),
             ("a.py", "subprocess.run(\"ls | wc\", shell=True)"),
             ("a.py", "card = random.choice(cards)"),
+            ("a.py", "token = random.SystemRandom().getrandbits(128)"),
             ("a.py", "if token == other:"),
             ("a.js", "if (lastToken === token) return"),
             ("a.py", "if digest != expected:"),

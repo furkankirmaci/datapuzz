@@ -32,7 +32,11 @@ const SOURCES: [&str; 22] = [
 ];
 
 /// What makes a value harmless, or another one: a number, only the last part of a path, text that is safe in its place.
-const SAFE: [&str; 26] = [
+const SAFE: [&str; 30] = [
+    "render_template(",
+    "render(",
+    "jsonify(",
+    "dumps(",
     "int(",
     "float(",
     "bool(",
@@ -240,21 +244,74 @@ pub(crate) fn harms(line: &str, whole: &[&str], above: &str, python: bool) -> Op
         let at = if member { line.find(sink) } else { calls(line, sink).next() }?;
         let all = inside(&line[at..], sink)?;
         // The values of a query that come after it are safe, and so is the text that a pattern is for.
-        let first = all.split(", ").next().unwrap_or_default();
+        let first = first_of(all);
         let arg = match *what {
             QUERY if sink.contains(".find") => all,
             QUERY if sink.contains("search") => all,
             PAGE if all.contains(".replace(") => all,
             _ => first,
         };
-        let call = arg.contains('(')
-            && !has(arg, &["join(", ".format(", ".get(", "replace(", "resolve("])
-            && !has(arg, &SOURCES);
+        let call = calls_more(arg);
         let fixed = *what == FETCH && hosted(arg, whole);
         // A database that takes objects, and not a list in memory.
         let objects = !sink.contains(".find")
             || all.trim_start().starts_with('{') && !all.contains("=>") && !has(all, &["String(", "$eq"]);
         (comes(arg, &given) && !safe(arg) && !call && !fixed && objects).then_some(*what)
+    })
+}
+
+/// The first argument, with all that is in its own brackets.
+fn first_of(all: &str) -> &str {
+    let (mut depth, mut text) = (0, None);
+    let end = all.find(|c: char| {
+        match (text, c) {
+            (Some(mark), _) if c == mark => text = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => text = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth -= 1,
+            _ => return c == ',' && depth == 0,
+        }
+        false
+    });
+    &all[..end.unwrap_or(all.len())]
+}
+
+/// Whether a value goes through a function that may look at it. Those that only change its form do not.
+fn calls_more(arg: &str) -> bool {
+    let form = [
+        "join",
+        "normpath",
+        "abspath",
+        "resolve",
+        "format",
+        "replace",
+        "get",
+        "getlist",
+        "get_data",
+        "get_json",
+        "read",
+        "str",
+        "String",
+        "Path",
+        "input",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "trim",
+        "lower",
+        "upper",
+        "encode",
+        "decode",
+        "b64decode",
+        "unquote",
+        "decodeURIComponent",
+        "StringIO",
+        "BytesIO",
+    ];
+    arg.match_indices('(').any(|(i, _)| {
+        let name = names(&arg[..i]).last().unwrap_or_default();
+        arg[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') && !form.contains(&name)
     })
 }
 
@@ -295,6 +352,8 @@ mod tests {
             "    a = request.args['a']\n    re.search(a, text)",
             "    a = input('x')\n    eval(a)",
             "    return send_file('static/%s' % request.args['a'])",
+            "    return open(os.path.join(folder, request.args['a']), 'rb').read()",
+            "    a = request.args['a']\n    os.remove(os.path.join(folder, 'x', a))",
             "    a = request.args['a']\n    # not sanitized\n    os.remove(a)",
             "    '''\n    validate a\n    '''\n    a = request.args['a']\n    os.remove(a)",
             "    unsafe_a = request.args['a']\n    os.remove(unsafe_a)",
@@ -330,6 +389,11 @@ mod tests {
             "    a = request.args['a']\n    requests.get(f'https://api.example.com/{a}')",
             "    a = request.args['a']\n    return make_response(escape(a))",
             "    return open(name)",
+            "    return open(os.path.join(folder, secure_filename(request.args['a'])))",
+            "    return open(find_file(folder, request.args['a']))",
+            "    return open(name, request.args['mode'])",
+            "    return make_response(render_template('a.html', a=request.args['a']))",
+            "    a = render_template('a.html', a=request.args['a'])\n    return make_response(a)",
         ] {
             assert!(python(body).is_none(), "{body}");
         }
