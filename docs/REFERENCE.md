@@ -200,8 +200,9 @@ needs no setting:
 | Others | `host.endswith(domain)`, `mktemp`, `forEach(async ...)`, `tarfile` without `filter` |
 
 It follows a value only inside of one function, and goes by names and words. So it misses a lot, and a scanner under `scan` finds
-more kinds. If the code is right all the same, write `- unproven src/users.py:12: REASON`. For a query, a page and the name of a
-computer you can also prove it, as in `- tried src/users.py:12: "x' or '1'='1"`. A reason for the whole file does not count here.
+more kinds. A value that went through `escape` earlier in the function is fine in a page. If the code is right all the same, write
+`- unproven src/users.py:12: REASON`. For a query, a page and the name of a computer you can also prove it, as in
+`- tried src/users.py:12: "x' or '1'='1"`. A reason for the whole file does not count here.
 
 A note lists conditions, errors and assertions that the change took out of a file. No proof can tell if that is right.
 
