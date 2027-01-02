@@ -14,7 +14,7 @@ inputs:
     description: Also look for hidden text, and for changed files that no piece names
     default: "true"
   since:
-    description: The git revision to compare with. By default the target branch in a pull request, and HEAD otherwise
+    description: The git revision to compare with. By default the target branch in a pull request or a merge queue. For other events changed files are not checked without it
     default: ""
   tests:
     description: Run the tests that datapuzz.json allows
@@ -46,21 +46,5 @@ runs:
         COMPLETE: ${{ inputs.complete }}
         SIGNERS: ${{ inputs.signers }}
         PULL_REQUEST: ${{ github.event.pull_request.number }}
-      run: |
-        args=("--root=$ROOT" "--report=$GITHUB_STEP_SUMMARY")
-        if [ "$STRICT" = true ]; then
-          if [ -z "$SINCE" ] && [ -n "$PULL_REQUEST" ]; then
-            # The checked commit is a merge, and its first parent is the target branch.
-            if ! git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
-              echo "::error::Give actions/checkout 'fetch-depth: 2' and no 'ref', or set 'since'"
-              exit 1
-            fi
-            SINCE=$(git rev-parse 'HEAD^1')
-          fi
-          args+=(--strict "--since=${SINCE:-HEAD}")
-        fi
-        if [ "$TESTS" = true ]; then args+=(--tests); fi
-        if [ "$PROVE" = true ]; then args+=(--prove); fi
-        if [ "$COMPLETE" = true ]; then args+=(--complete); fi
-        if [ -n "$SIGNERS" ]; then args+=("--signers=$SIGNERS"); fi
-        "$RUNNER_TEMP/datapuzz/datapuzz" check "${args[@]}" -- "$FOLDER"
+        QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+      run: bash "$GITHUB_ACTION_PATH/.github/check-action.sh"
