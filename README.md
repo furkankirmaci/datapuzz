@@ -50,6 +50,23 @@ quoted line really is in `src/cart.py`.
 
 It works with any agent that can read and write files. The checks never call an AI model.
 
+## Does it make agents better?
+
+We could not show that yet. In three small trials in January 2027, hidden tests that the agents never saw checked their code:
+
+| Trial | Agents | Result |
+|---|---|---|
+| Four small tasks where security matters, with datapuzz 0.2.20 or 0.2.21 | 8 Claude Sonnet | All passed every test, so the rules for dangerous code in 0.2.21 made no difference. Their only reports were false alarms, which 0.2.22 fixes |
+| New features for a website of 460 lines, without datapuzz | 4 Claude Haiku | One real security mistake in four results |
+| Two projects, each continued by three agents in turn, without datapuzz | 6 Claude Haiku | All 12 decisions of the first two agents still held after the third, who was not told about them |
+
+The last two looked for mistakes that datapuzz could prevent. There were too few, so we did not go on to compare with datapuzz.
+In the third trial, a README and tests that the agents wrote on their own were enough.
+
+The projects were small, the tasks were clear, and there was one run of each. So this says little about large projects,
+longer work or other models. If you only want better code in a small project, you may not need datapuzz. Use it if you need a
+record of who said what, and based on which evidence.
+
 ## Start
 
 ### Without installing anything
